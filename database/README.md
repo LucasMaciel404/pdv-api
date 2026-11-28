@@ -50,7 +50,21 @@ arquivo) e rode os testes: qualquer divergência da V1 aparece como falha.
 
 ## Baseline do banco local existente (preservando os dados)
 
-**Não executado ainda.** Requer aprovação no momento da execução.
+**Executado em 2026-11-28 no banco local (`pdv-postgres`, banco `pdv`).**
+
+| Verificação | Resultado |
+|---|---|
+| Backup `-Fc`, fora do repositório | `C:\Users\luska\pdv-backups\pdv-before-flyway-baseline-20261128-032722.dump` (SHA-256 `fee43d7d…615d915`) |
+| Restauração em PostgreSQL 16.15 temporário | `pg_restore` sem erros |
+| Dados restaurados × banco | 10 tabelas, mesma contagem e mesmo MD5 do conteúdo |
+| Schema restaurado × `local-docker-schema.sql` | catálogo idêntico |
+| `flyway baseline` (versão 1) | criou só `flyway_schema_history`, com uma linha `BASELINE` |
+| Schema e dados após o baseline e após subir a aplicação | idênticos aos de antes |
+| Aplicação com `FLYWAY_ENABLED=true` | `Current version of schema "public": 1` e `No migration necessary`, sem executar a V1 |
+
+`FLYWAY_ENABLED=true` vale só para execuções locais. O padrão continua `false`.
+
+Procedimento usado (repetir em outro banco local, se necessário):
 
 1. **Backup completo** (estrutura e dados):
 
