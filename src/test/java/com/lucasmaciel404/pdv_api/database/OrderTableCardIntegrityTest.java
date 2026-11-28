@@ -206,6 +206,28 @@ class OrderTableCardIntegrityTest {
         assertThat(openOrderOf(b.table1)).isNull();
     }
 
+    @Test
+    void cardCodeIsUniquePerEstablishmentNotGlobally() {
+        Fixture a = fixture();
+        Fixture b = fixture();
+        String shared = "NFC-SHARED-" + UUID.randomUUID().toString().substring(0, 8);
+
+        // O mesmo cartão físico pode ser cadastrado em dois estabelecimentos (V11).
+        CardModel inA = card(a.card1.getEstablishment(), shared, false);
+        CardModel inB = card(b.card1.getEstablishment(), shared, false);
+        assertThat(inA.getId()).isNotEqualTo(inB.getId());
+
+        // Cada estabelecimento enxerga só o próprio.
+        assertThat(cardRepository.findByCardCodeAndEstablishmentId(shared, a.card1.getEstablishment().getId()))
+                .map(CardModel::getId).contains(inA.getId());
+        assertThat(cardRepository.findByCardCodeAndEstablishmentId(shared, b.card1.getEstablishment().getId()))
+                .map(CardModel::getId).contains(inB.getId());
+
+        // Dentro do mesmo estabelecimento o banco recusa o código repetido.
+        assertThatThrownBy(() -> card(a.card1.getEstablishment(), shared, false))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+    }
+
     // ---------- concorrência ----------
 
     @Test
@@ -350,8 +372,19 @@ class OrderTableCardIntegrityTest {
     }
 
     private CardModel card(Establishment establishment, String code) {
+        return card(establishment, code, true);
+    }
+
+    private CardModel card(Establishment establishment, String code, boolean suffixed) {
+        if (!suffixed) {
+            CardModel card = new CardModel();
+            card.setCardCode(code);
+            card.setEstablishment(establishment);
+            return cardRepository.saveAndFlush(card);
+        }
         CardModel card = new CardModel();
-        // card_code ainda é único no banco inteiro: torna o código único por fixture.
+        // Código distinto por fixture: o teste de outro estabelecimento precisa
+        // que o código de B não exista em A.
         card.setCardCode(code + "-" + establishment.getId().toString().substring(0, 8));
         card.setEstablishment(establishment);
         return cardRepository.save(card);

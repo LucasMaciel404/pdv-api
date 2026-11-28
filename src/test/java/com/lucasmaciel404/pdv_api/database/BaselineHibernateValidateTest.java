@@ -81,7 +81,8 @@ class BaselineHibernateValidateTest {
                         "V7__infinitetap_contract.sql",
                         "V8__establishment_infinitepay_config.sql",
                         "V9__encrypt_documents.sql",
-                        "V10__tap_device_report_incidents.sql"
+                        "V10__tap_device_report_incidents.sql",
+                        "V11__card_code_unique_per_establishment.sql"
                 );
         assertThat(flyway.info().pending()).isEmpty();
     }

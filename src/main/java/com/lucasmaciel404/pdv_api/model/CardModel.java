@@ -12,13 +12,22 @@ import java.util.UUID;
 @Setter
 @NoArgsConstructor
 @Entity
-@Table(name = "cards")
+@Table(
+        name = "cards",
+        uniqueConstraints = {
+                // Código único dentro do estabelecimento (V11).
+                @UniqueConstraint(
+                        name = "uk_cards_establishment_card_code",
+                        columnNames = {"establishment_id", "card_code"}
+                )
+        }
+)
 public class CardModel {
     @Id
     @GeneratedValue
     private UUID id;
 
-    @Column(unique = true, nullable = false)
+    @Column(nullable = false)
     private String cardCode;
 
     private Boolean active;

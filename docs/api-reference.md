@@ -404,7 +404,7 @@ Sem configuração ativa, o início do InfiniteTap responde 409 `INFINITEPAY_NOT
 | Rota | Corpo | Sucesso | Regras e erros |
 |---|---|---|---|
 | `GET /card` | — | 200 lista | Ctx; inclui cartões inativos; WAITER → 403 |
-| `POST /card` | `{ "cardId": "04A1B2C3", "active": true, "estabilishment": "uuid" }` | 201 | `cardId` = código lido do NFC; `estabilishment` (grafia legada, com "i") obrigatório; `active` ignorado. OWNER, Op. Código já ativo no estabelecimento → 409; inativo → reativa. O `cardCode` é **único no sistema todo**: código já usado em outro estabelecimento → 409 `CONFLICT`. Estabelecimento inexistente → 404 |
+| `POST /card` | `{ "cardId": "04A1B2C3", "active": true, "estabilishment": "uuid" }` | 201 | `cardId` = código lido do NFC; `estabilishment` (grafia legada, com "i") obrigatório; `active` ignorado. OWNER, Op. Código já ativo no estabelecimento → 409; inativo → reativa. O `cardCode` é único **por estabelecimento** (V11): o mesmo cartão físico pode ser cadastrado em estabelecimentos diferentes. Estabelecimento inexistente → 404 |
 | `DELETE /card/{cardId}` | — | 204 | `cardId` = UUID. Ctx, OWNER, Op. Em comanda aberta → 409 `CARD_IN_USE`; já inativo → 409 |
 
 ### 5.10 Comandas e itens (OWNER e WAITER, Ctx)
@@ -746,7 +746,7 @@ Calculados exclusivamente pelo Backend (nunca enviar): todos os totais (`subtota
 2. **Corrigido:** `PUT /establishments/{id}` com `active` ausente mantém o valor atual.
 3. **Corrigido:** `POST /establishments` valida nome e taxa (0 a 100), responde 201 e, sem assinatura, 403 `SUBSCRIPTION_REQUIRED` com corpo.
 4. **Taxa de serviço**: só na criação (agora validada de 0 a 100), sem rota de alteração e sem exposição nas respostas do estabelecimento (decisão pendente).
-5. **`cardCode` único no sistema inteiro**: o mesmo cartão físico não pode ser cadastrado em dois estabelecimentos (decisão pendente P19).
+5. ~~`cardCode` único no sistema inteiro~~ — **Corrigido** (V11): a unicidade agora é `(establishment_id, card_code)`.
 6. **Cartões só para OWNER**: o WAITER não lista cartões (`GET /card` → 403).
 7. **Listagens com inativos**: `GET /tables/establishment/{id}` e `GET /card` incluem itens inativos; `GET /products` não. Intencional: a tela de cartões do Mobile mostra os inativos e o PDV filtra as mesas ativas.
 8. **Corrigido:** `POST /auth/forgot-password` responde 200 para qualquer e-mail.
