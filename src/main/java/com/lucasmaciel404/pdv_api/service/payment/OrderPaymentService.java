@@ -438,7 +438,8 @@ public class OrderPaymentService {
                         throw new ApiException(HttpStatus.CONFLICT, CODE_IDEMPOTENCY_KEY_REUSED,
                                 "Este identificador de requisição já foi usado em outro pagamento.");
                     }
-                    return new Registration(toSummary(order), false);
+                    // Repetição devolve a mesma visão da primeira resposta (WAITER sem detalhes do Tap).
+                    return new Registration(toSummary(order, isOwner(link)), false);
                 })
                 .orElse(null);
     }

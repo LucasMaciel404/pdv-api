@@ -568,6 +568,26 @@ class OrderPaymentsTest {
     }
 
     @Test
+    void waiterCashResponsesNeverExposeTapDetailsEvenOnReplay() {
+        Shop s = shop();
+        OrderModel order = s.open();
+        var start = payments.startTap(order.getId(), new BigDecimal("10.00"), null, s.owner, null);
+        payments.reportDevice(order.getId(), start.paymentId(), "NSU-SECRET", "AUT-SECRET", s.owner, null);
+        CashPaymentRequest request = new CashPaymentRequest(new BigDecimal("5.00"), new BigDecimal("5.00"),
+                UUID.randomUUID());
+
+        var first = payments.registerCash(order.getId(), request, s.waiter, null);
+        var replay = payments.registerCash(order.getId(), request, s.waiter, null);
+
+        assertThat(replay.created()).isFalse();
+        for (var summary : List.of(first.summary(), replay.summary())) {
+            assertThat(summary.payments()).extracting(p -> p.method()).containsOnly(PaymentMethodEnum.CASH);
+            assertThat(summary.toString()).doesNotContain("NSU-SECRET").doesNotContain("AUT-SECRET");
+            assertMoney(summary.pendingAmount(), "10.00");
+        }
+    }
+
+    @Test
     void repeatedAndConcurrentTapStartsReserveOnce() throws Exception {
         Shop s = shop();
         OrderModel order = s.open();
