@@ -217,3 +217,13 @@ No PowerShell, troque `$PWD` por `${PWD}`.
   `transaction_nsu`/`authorization_code`. Colunas NULL para os pagamentos
   anteriores. Nova ação de auditoria `TAP_DEVICE_REPORT_REJECTED`.
 - Validada em PostgreSQL 16.15 descartável; não aplicada no banco local.
+
+## V8: configuração InfinitePay por estabelecimento
+
+- `V8__establishment_infinitepay_config.sql` (aditiva): tabela
+  `establishment_infinitepay_configs` (handle, documento só com dígitos, no máximo
+  uma ativa por estabelecimento) e snapshot da conta enviada em `order_payments`
+  (`infinitepay_config_id`, `sent_handle`, `sent_doc_number`), com FK composta
+  para impedir conta de outro estabelecimento. Sem dados retroativos.
+- Contrato completo para o Mobile: `docs/payments-api.md`.
+- Validada em PostgreSQL 16.15 descartável; não aplicada no banco local.

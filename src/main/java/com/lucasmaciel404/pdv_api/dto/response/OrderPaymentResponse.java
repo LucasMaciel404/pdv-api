@@ -33,6 +33,12 @@ public record OrderPaymentResponse(
         String deviceAccessId,
         String merchantHandle,
         String merchantDocument,
-        String deviceWarning
+        String deviceWarning,
+        // Conta enviada ao app no início (snapshot V8) e conferência com o retorno.
+        // handleMatches/documentMatches: null quando falta um dos lados; nunca aprovam nada.
+        String sentHandle,
+        String sentDocNumberMasked,
+        Boolean handleMatches,
+        Boolean documentMatches
 ) {
 }

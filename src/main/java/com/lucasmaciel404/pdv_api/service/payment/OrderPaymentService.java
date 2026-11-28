@@ -89,6 +89,7 @@ public class OrderPaymentService {
     private final OrderPaymentRepository paymentRepository;
     private final EstablishmentContextResolver contextResolver;
     private final OrderAuditEventRepository auditRepository;
+    private final com.lucasmaciel404.pdv_api.service.infinitepay.InfinitePayConfigService infinitePayConfigService;
     private final Clock clock;
 
     /** Resultado de um registro: {@code created=false} quando foi repetição. */
@@ -224,12 +225,18 @@ public class OrderPaymentService {
         BigDecimal amount = requestedAmount != null ? OrderTotals.money(requestedAmount) : available;
         requirePayable(amount, available);
         requireTapAmount(amount, request.installments());
+        // Conta de recebimento sempre a do estabelecimento da comanda (nunca do cliente).
+        var account = infinitePayConfigService.requireActiveForTap(order.getEstablishment().getId());
 
         OrderPaymentModel payment = newPayment(order, link, PaymentMethodEnum.INFINITEPAY_TAP,
                 PaymentProviderEnum.INFINITEPAY, amount, clientRequestId, Instant.now(clock));
         payment.setStatus(PaymentStatusEnum.PENDING);
         payment.setTapPaymentMethod(request.paymentMethod());
         payment.setInstallments(request.installments());
+        // Snapshot do que vai para o app; o retorno do dispositivo fica em merchant_*.
+        payment.setInfinitePayConfig(account);
+        payment.setSentHandle(account.getHandle());
+        payment.setSentDocNumber(account.getDocNumber());
         paymentRepository.save(payment);
         audit(order, payment, OrderAuditActionEnum.TAP_STARTED, link.getUser(), null);
 
@@ -577,6 +584,18 @@ public class OrderPaymentService {
         payment.setDeviceWarning(blankToNull(report.warning()));
     }
 
+    /** Conta enviada x conta devolvida pelo app: null quando falta um dos lados. Só informativo. */
+    private static Boolean handleMatches(OrderPaymentModel p) {
+        return p.getSentHandle() == null || p.getMerchantHandle() == null ? null
+                : p.getSentHandle().equalsIgnoreCase(p.getMerchantHandle());
+    }
+
+    private static Boolean documentMatches(OrderPaymentModel p) {
+        String returned = com.lucasmaciel404.pdv_api.service.infinitepay.DocumentMask.digits(p.getMerchantDocument());
+        return p.getSentDocNumber() == null || returned == null || returned.isEmpty() ? null
+                : p.getSentDocNumber().equals(returned);
+    }
+
     private static boolean isOwner(UserEstablishment link) {
         return link.getRole() == UserRoleEnum.OWNER;
     }
@@ -643,7 +662,11 @@ public class OrderPaymentService {
                 p.getCreatedAt(), p.getConfirmedAt(), p.getRejectedAt(), p.getRejectionReason(),
                 p.getTapPaymentMethod(), p.getInstallments(), p.getReportedOrderId(), p.getCardBrand(),
                 p.getDeviceUserId(), p.getDeviceAccessId(), p.getMerchantHandle(), p.getMerchantDocument(),
-                p.getDeviceWarning()
+                p.getDeviceWarning(),
+                p.getSentHandle(),
+                com.lucasmaciel404.pdv_api.service.infinitepay.DocumentMask.mask(p.getSentDocNumber()),
+                handleMatches(p),
+                documentMatches(p)
         );
     }
 

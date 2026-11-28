@@ -137,4 +137,16 @@ public class OrderPaymentModel {
 
     @Column(name = "device_warning", length = 255)
     private String deviceWarning;
+
+    // ---- Conta enviada ao app no início da tentativa (V8, snapshot) ----
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "infinitepay_config_id")
+    private EstablishmentInfinitePayConfig infinitePayConfig;
+
+    @Column(name = "sent_handle", length = 100)
+    private String sentHandle;
+
+    @Column(name = "sent_doc_number", length = 14)
+    private String sentDocNumber;
 }

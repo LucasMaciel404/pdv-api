@@ -12,8 +12,9 @@ import java.util.UUID;
  * {@code paymentMethod} (payment_method), {@code installments} (só no
  * crédito) e {@code reference} (order_id, que o retorno precisa repetir).
  * result_url, app_client_referrer e af_force_deeplink pertencem ao app e não
- * vêm do Backend; handle e documento da conta não estão configurados no
- * Backend. O retorno do app não confirma o pagamento.
+ * vêm do Backend. {@code handle} e {@code docNumber} (doc_number) vêm da configuração
+ * InfinitePay do estabelecimento no momento do início (snapshot); a resposta é
+ * só do OWNER. O retorno do app não confirma o pagamento.
  *
  * @param created false quando foi repetição do mesmo clientRequestId
  */
@@ -26,6 +27,8 @@ public record TapStartResponse(
         String reference,
         String paymentMethod,
         Integer installments,
+        String handle,
+        String docNumber,
         boolean created,
         OrderFinancialSummaryResponse summary
 ) {
@@ -40,6 +43,8 @@ public record TapStartResponse(
                 payment.getId().toString(),
                 payment.getTapPaymentMethod() != null ? payment.getTapPaymentMethod().deepLinkValue() : null,
                 payment.getInstallments(),
+                payment.getSentHandle(),
+                payment.getSentDocNumber(),
                 created,
                 summary
         );

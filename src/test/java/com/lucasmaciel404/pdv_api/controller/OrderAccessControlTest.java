@@ -131,6 +131,7 @@ class OrderAccessControlTest {
                 new com.lucasmaciel404.pdv_api.service.payment.OrderPaymentService(orderRepository, orderItemsRepository,
                         paymentRepository, resolver,
                         mock(com.lucasmaciel404.pdv_api.repository.OrderAuditEventRepository.class),
+                        mock(com.lucasmaciel404.pdv_api.service.infinitepay.InfinitePayConfigService.class),
                         java.time.Clock.systemUTC()));
 
         EstablishmentService establishmentService = com.lucasmaciel404.pdv_api.support.TestAccess.establishmentService(

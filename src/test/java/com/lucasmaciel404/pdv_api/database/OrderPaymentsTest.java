@@ -35,6 +35,8 @@ import com.lucasmaciel404.pdv_api.repository.UserEstablishmentRepository;
 import com.lucasmaciel404.pdv_api.repository.UserRepository;
 import com.lucasmaciel404.pdv_api.service.OrderService;
 import com.lucasmaciel404.pdv_api.service.payment.OrderPaymentService;
+import com.lucasmaciel404.pdv_api.service.infinitepay.InfinitePayConfigService;
+import com.lucasmaciel404.pdv_api.dto.request.InfinitePayConfigRequest;
 import jakarta.persistence.EntityNotFoundException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -102,6 +104,8 @@ class OrderPaymentsTest {
     @Autowired private CardRepository cardRepository;
     @Autowired private ProductRepository productRepository;
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private com.lucasmaciel404.pdv_api.repository.EstablishmentInfinitePayConfigRepository infinitePayConfigs;
+    @Autowired private com.lucasmaciel404.pdv_api.service.infinitepay.InfinitePayConfigService configService;
     @Autowired private com.lucasmaciel404.pdv_api.repository.OrderAuditEventRepository auditRepository;
 
     // ---------- cálculo e fechamento ----------
@@ -847,6 +851,118 @@ class OrderPaymentsTest {
         }
     }
 
+    // ---------- configuração InfinitePay por estabelecimento (V8) ----------
+
+    @Test
+    void ownerCreatesUpdatesAndReadsMaskedConfigWhileWaiterAndOutsidersAreBlocked() {
+        Shop s = shop();
+        Shop other = shop();
+        infinitePayConfigs.delete(s.account);
+        UUID est = s.establishment.getId();
+
+        assertApiCode(() -> configService.get(est, s.owner), InfinitePayConfigService.CODE_NOT_CONFIGURED);
+
+        var created = configService.upsert(est, new InfinitePayConfigRequest("meu_bar", "27.346.981/0001-44"), s.owner);
+        assertThat(created.handle()).isEqualTo("meu_bar");
+        assertThat(created.docNumberMasked()).isEqualTo("**********0144");
+        assertThat(created.toString()).doesNotContain("27346981000144");
+
+        var updated = configService.upsert(est, new InfinitePayConfigRequest("meu_bar_2", "123.456.789-09"), s.owner);
+        assertThat(updated.id()).isEqualTo(created.id());
+        assertThat(updated.handle()).isEqualTo("meu_bar_2");
+        assertThat(configService.get(est, s.owner).docNumberMasked()).isEqualTo("*******8909");
+        assertThat(infinitePayConfigs.findById(created.id()).orElseThrow().getDocNumber()).isEqualTo("12345678909");
+
+        assertApiCode(() -> configService.upsert(est, new InfinitePayConfigRequest("x", "123"), s.owner),
+                InfinitePayConfigService.CODE_INVALID_DOC_NUMBER);
+
+        // WAITER e usuário de outro estabelecimento: nem leitura nem escrita.
+        for (String outsider : List.of(s.waiter, other.owner, other.waiter)) {
+            assertThatThrownBy(() -> configService.get(est, outsider)).isInstanceOf(ResponseStatusException.class);
+            assertThatThrownBy(() -> configService.upsert(est,
+                    new InfinitePayConfigRequest("hack", "27346981000144"), outsider))
+                    .isInstanceOf(ResponseStatusException.class);
+            assertThatThrownBy(() -> configService.deactivate(est, outsider))
+                    .isInstanceOf(ResponseStatusException.class);
+        }
+
+        // Estabelecimentos independentes.
+        assertThat(configService.get(other.establishment.getId(), other.owner).handle())
+                .isEqualTo(other.account.getHandle());
+        assertThat(configService.get(est, s.owner).handle()).isEqualTo("meu_bar_2");
+
+        configService.deactivate(est, s.owner);
+        assertApiCode(() -> configService.get(est, s.owner), InfinitePayConfigService.CODE_NOT_CONFIGURED);
+        assertThat(infinitePayConfigs.findById(created.id())).isPresent();
+    }
+
+    @Test
+    void tapStartUsesTheEstablishmentAccountAndKeepsTheSnapshotAfterChanges() {
+        Shop s = shop();
+        Shop other = shop();
+        OrderModel order = s.open();
+
+        var start = payments.startTap(order.getId(), debit(new BigDecimal("10.00"), null), s.owner, null);
+        assertThat(start.handle()).isEqualTo(s.account.getHandle()).isNotEqualTo(other.account.getHandle());
+        assertThat(start.docNumber()).isEqualTo("27346981000144");
+
+        // Alteração posterior não muda a tentativa já criada.
+        configService.upsert(s.establishment.getId(), new InfinitePayConfigRequest("conta_nova", "12345678909"), s.owner);
+        var stored = paymentRepository.findById(start.paymentId()).orElseThrow();
+        assertThat(stored.getSentHandle()).isEqualTo(s.account.getHandle());
+        assertThat(stored.getSentDocNumber()).isEqualTo("27346981000144");
+
+        var next = payments.startTap(order.getId(), debit(new BigDecimal("5.00"), null), s.owner, null);
+        assertThat(next.handle()).isEqualTo("conta_nova");
+
+        // Dados devolvidos ficam separados dos enviados; divergência só é sinalizada.
+        payments.reportDevice(order.getId(), start.paymentId(), new TapDeviceReportRequest(start.reference(),
+                "NSU-1", "AUT-1", "visa", "u", "a", "outra_conta", "11.111.111/0001-11", null), s.owner, null);
+        var detail = payments.detail(order.getId(), start.paymentId(), s.owner, null);
+        assertThat(detail.sentHandle()).isEqualTo(s.account.getHandle());
+        assertThat(detail.sentDocNumberMasked()).isEqualTo("**********0144");
+        assertThat(detail.merchantHandle()).isEqualTo("outra_conta");
+        assertThat(detail.merchantDocument()).isEqualTo("11.111.111/0001-11");
+        assertThat(detail.handleMatches()).isFalse();
+        assertThat(detail.documentMatches()).isFalse();
+        assertThat(detail.status()).isEqualTo(PaymentStatusEnum.DEVICE_REPORTED);
+
+        payments.reportDevice(order.getId(), next.paymentId(), new TapDeviceReportRequest(next.reference(),
+                "NSU-2", "AUT-2", "visa", "u", "a", "conta_nova", "123.456.789-09", null), s.owner, null);
+        var matching = payments.detail(order.getId(), next.paymentId(), s.owner, null);
+        assertThat(matching.handleMatches()).isTrue();
+        assertThat(matching.documentMatches()).isTrue();
+        assertThat(matching.status()).isEqualTo(PaymentStatusEnum.DEVICE_REPORTED);
+        assertMoney(payments.summary(order.getId(), s.owner, null).paidAmount(), "0.00");
+
+        // WAITER nunca recebe conta enviada nem devolvida, nem em repetição.
+        CashPaymentRequest cash = new CashPaymentRequest(new BigDecimal("1.00"), new BigDecimal("1.00"),
+                UUID.randomUUID());
+        for (var view : List.of(payments.registerCash(order.getId(), cash, s.waiter, null).summary(),
+                payments.registerCash(order.getId(), cash, s.waiter, null).summary(),
+                payments.summary(order.getId(), s.waiter, null))) {
+            assertThat(view.toString()).doesNotContain("conta_nova").doesNotContain("outra_conta")
+                    .doesNotContain(s.account.getHandle()).doesNotContain("0144").doesNotContain("8909");
+        }
+    }
+
+    @Test
+    void tapStartWithoutConfigurationFailsWithoutReservation() {
+        Shop s = shop();
+        OrderModel order = s.open();
+        configService.deactivate(s.establishment.getId(), s.owner);
+
+        assertApiCode(() -> payments.startTap(order.getId(), debit(new BigDecimal("10.00"), null), s.owner, null),
+                InfinitePayConfigService.CODE_NOT_CONFIGURED);
+        assertThat(paymentRepository.findAllByOrder_IdOrderByCreatedAtAsc(order.getId())).isEmpty();
+        assertThat(auditRepository.findAllByOrder_IdOrderByOccurredAtAsc(order.getId())).isEmpty();
+        assertMoney(payments.summary(order.getId(), s.owner, null).availableToPay(), "27.50");
+
+        // Dinheiro segue funcionando normalmente.
+        payments.registerCash(order.getId(), cash(null, "30.00"), s.waiter, null);
+        orderService.closeByOrderId(order.getId(), s.waiter, null);
+    }
+
     @Test
     void databaseRejectsPaymentsOfAnotherEstablishmentAndInconsistentCash() {
         Shop a = shop();
@@ -949,6 +1065,7 @@ class OrderPaymentsTest {
         s.card2 = card(s.establishment, "NFC-2-" + suffix);
         s.beer = product(s.establishment, "Cerveja", "12.50");
         s.snack = product(s.establishment, "Porção", "5.00");
+        s.account = account(s, "loja_" + suffix, "27346981000144");
         return s;
     }
 
@@ -966,6 +1083,19 @@ class OrderPaymentsTest {
         link.setRole(role);
         linkRepository.save(link);
         return user.getEmail();
+    }
+
+    /** Conta InfinitePay ativa do estabelecimento, como o OWNER configuraria. */
+    private com.lucasmaciel404.pdv_api.model.EstablishmentInfinitePayConfig account(Shop s, String handle, String doc) {
+        var config = new com.lucasmaciel404.pdv_api.model.EstablishmentInfinitePayConfig();
+        config.setEstablishment(s.establishment);
+        config.setHandle(handle);
+        config.setDocNumber(doc);
+        config.setActive(true);
+        config.setUpdatedBy(userRepository.findByEmail(s.owner).orElseThrow());
+        config.setCreatedAt(Instant.now());
+        config.setUpdatedAt(Instant.now());
+        return infinitePayConfigs.save(config);
     }
 
     private TableModel table(Establishment e, int number) {
@@ -1001,6 +1131,7 @@ class OrderPaymentsTest {
         CardModel card2;
         ProductModel beer;
         ProductModel snack;
+        com.lucasmaciel404.pdv_api.model.EstablishmentInfinitePayConfig account;
 
         /** Comanda do cartão 1 na mesa 1 com 2 cervejas (R$ 27,50 com taxa). */
         OrderModel open() {
