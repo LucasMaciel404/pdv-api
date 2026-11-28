@@ -33,6 +33,7 @@ public class DocumentEncryptionMaintenance {
     private final DocumentCipher cipher;
     private final EstablishmentInfinitePayConfigRepository configRepository;
     private final OrderPaymentRepository paymentRepository;
+    private final com.lucasmaciel404.pdv_api.repository.OrderPaymentDeviceIncidentRepository incidentRepository;
 
     /** @return quantidade de valores alterados */
     @Transactional
@@ -48,6 +49,11 @@ public class DocumentEncryptionMaintenance {
             UUID establishmentId = payment.getEstablishment().getId();
             changed += convert(payment.getSentDocNumber(), establishmentId, payment::setSentDocNumber);
             changed += convert(payment.getMerchantDocument(), establishmentId, payment::setMerchantDocument);
+        }
+        // Retornos tardios ou divergentes (V10).
+        for (var incident : incidentRepository.findAll()) {
+            changed += convert(incident.getMerchantDocument(), incident.getEstablishment().getId(),
+                    incident::setMerchantDocument);
         }
         LOGGER.info("Documentos convertidos ou recriptografados: {}", changed);
         return changed;

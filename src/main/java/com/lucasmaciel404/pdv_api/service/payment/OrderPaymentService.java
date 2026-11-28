@@ -6,7 +6,7 @@ import com.lucasmaciel404.pdv_api.dto.enums.model.PaymentProviderEnum;
 import com.lucasmaciel404.pdv_api.dto.enums.model.PaymentStatusEnum;
 import com.lucasmaciel404.pdv_api.dto.enums.model.UserRoleEnum;
 import com.lucasmaciel404.pdv_api.dto.request.CashPaymentRequest;
-import com.lucasmaciel404.pdv_api.dto.request.TapPaymentRequest;
+import com.lucasmaciel404.pdv_api.dto.enums.model.TapDeviceIncidentKindEnum;
 import com.lucasmaciel404.pdv_api.dto.request.TapStartRequest;
 import com.lucasmaciel404.pdv_api.dto.request.TapDeviceReportRequest;
 import com.lucasmaciel404.pdv_api.dto.enums.model.TapPaymentMethodEnum;
@@ -22,7 +22,10 @@ import com.lucasmaciel404.pdv_api.dto.enums.model.OrderAuditActionEnum;
 import com.lucasmaciel404.pdv_api.model.OrderAuditEventModel;
 import com.lucasmaciel404.pdv_api.model.OrderItemsModel;
 import com.lucasmaciel404.pdv_api.model.UserModel;
+import com.lucasmaciel404.pdv_api.dto.response.TapDeviceIncidentResponse;
 import com.lucasmaciel404.pdv_api.dto.response.TapStartResponse;
+import com.lucasmaciel404.pdv_api.model.OrderPaymentDeviceIncidentModel;
+import com.lucasmaciel404.pdv_api.repository.OrderPaymentDeviceIncidentRepository;
 import com.lucasmaciel404.pdv_api.repository.OrderPaymentRepository;
 import com.lucasmaciel404.pdv_api.repository.OrderRepository;
 import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
@@ -34,9 +37,14 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -46,9 +54,12 @@ import java.util.UUID;
  * <ul>
  *   <li>Dinheiro: WAITER ou OWNER registra; nasce CONFIRMED. Valor recebido
  *       acima da parte paga gera troco.</li>
- *   <li>InfiniteTap: somente OWNER. Nasce DEVICE_REPORTED, reserva o valor e
- *       mantém a comanda (e a mesa) ocupada até a conciliação manual do OWNER
- *       (confirmar ou recusar). Não pode passar do saldo disponível.</li>
+ *   <li>InfiniteTap: somente OWNER, sempre start → device-report →
+ *       conciliação. O início cria PENDING e reserva o valor; o retorno do app
+ *       passa a DEVICE_REPORTED e nunca confirma. Só um DEVICE_REPORTED pode
+ *       ser confirmado; só um PENDING pode ser cancelado; recusar vale para os
+ *       dois. Retorno tardio ou divergente é registrado à parte (V10) sem
+ *       alterar o pagamento. Não pode passar do saldo disponível.</li>
  *   <li>Pagamentos parciais e modalidades misturadas são permitidos.</li>
  *   <li>Invariante: pago + pendente ≤ total. A comanda é travada (lock de
  *       escrita) em toda operação que mexe no saldo.</li>
@@ -67,20 +78,31 @@ public class OrderPaymentService {
     public static final String CODE_BALANCE_DUE = "BALANCE_DUE";
     public static final String CODE_PAYMENTS_EXCEED_TOTAL = "PAYMENTS_EXCEED_TOTAL";
     public static final String CODE_IDEMPOTENCY_KEY_REUSED = "IDEMPOTENCY_KEY_REUSED";
-    public static final String CODE_PAYMENT_NOT_STARTED = "PAYMENT_NOT_STARTED";
     public static final String CODE_TAP_AMOUNT_BELOW_MINIMUM = "TAP_AMOUNT_BELOW_MINIMUM";
     public static final String CODE_TAP_PAYMENT_METHOD_REQUIRED = "TAP_PAYMENT_METHOD_REQUIRED";
     public static final String CODE_TAP_INSTALLMENTS_INVALID = "TAP_INSTALLMENTS_INVALID";
     public static final String CODE_TAP_ORDER_ID_MISMATCH = "TAP_ORDER_ID_MISMATCH";
+    public static final String CODE_TAP_CANCEL_NOT_ALLOWED = "TAP_CANCEL_NOT_ALLOWED";
+    public static final String CODE_TAP_DEVICE_REPORT_REQUIRED = "TAP_DEVICE_REPORT_REQUIRED";
+    public static final String CODE_TAP_DEVICE_REPORT_LATE = "TAP_DEVICE_REPORT_LATE";
+    public static final String CODE_TAP_DEVICE_REPORT_DIVERGENT = "TAP_DEVICE_REPORT_DIVERGENT";
 
     /** Mínimo do InfiniteTap (documentação: amount >= 100 centavos) e de cada parcela. */
     static final BigDecimal TAP_MINIMUM = new BigDecimal("1.00");
     static final int TAP_MAX_INSTALLMENTS = 12;
 
-    /** Retorno do dispositivo recusado: a auditoria da recusa é mantida (sem rollback). */
+    /**
+     * Retorno do dispositivo não aplicado ao pagamento (order_id ausente ou
+     * divergente, retorno tardio ou divergente). O que foi registrado
+     * (auditoria, incidente) é mantido: sem rollback.
+     */
     public static class TapReportRejectedException extends ApiException {
         public TapReportRejectedException(String message) {
-            super(HttpStatus.UNPROCESSABLE_ENTITY, CODE_TAP_ORDER_ID_MISMATCH, message);
+            this(HttpStatus.UNPROCESSABLE_ENTITY, CODE_TAP_ORDER_ID_MISMATCH, message);
+        }
+
+        public TapReportRejectedException(HttpStatus status, String code, String message) {
+            super(status, code, message);
         }
     }
 
@@ -89,6 +111,7 @@ public class OrderPaymentService {
     private final OrderPaymentRepository paymentRepository;
     private final EstablishmentContextResolver contextResolver;
     private final OrderAuditEventRepository auditRepository;
+    private final OrderPaymentDeviceIncidentRepository incidentRepository;
     private final com.lucasmaciel404.pdv_api.service.infinitepay.InfinitePayConfigService infinitePayConfigService;
     private final com.lucasmaciel404.pdv_api.service.crypto.DocumentCipher documentCipher;
     private final Clock clock;
@@ -157,40 +180,6 @@ public class OrderPaymentService {
         return new Registration(toSummary(order, isOwner(link)), true);
     }
 
-    @Transactional
-    public Registration reportTap(UUID orderId, TapPaymentRequest request, String email, String header) {
-        UserEstablishment link = requireOwner(email, header);
-        OrderModel order = lockOpenOrder(orderId, link);
-
-        Registration replay = replay(order, link, request.clientRequestId(), PaymentMethodEnum.INFINITEPAY_TAP);
-        if (replay != null) {
-            return replay;
-        }
-
-        BigDecimal amount = OrderTotals.money(request.amount());
-        requirePayable(amount, balance(order).availableToPay());
-        // Contrato antigo: modalidade opcional, mas validada se informada.
-        if (request.paymentMethod() != null) {
-            requireTapMethod(request.paymentMethod(), request.installments());
-        } else if (request.installments() != null) {
-            throw installmentsInvalid("Informe a modalidade (CREDIT) para usar parcelas.");
-        }
-        requireTapAmount(amount, request.installments());
-
-        OrderPaymentModel payment = newPayment(order, link, PaymentMethodEnum.INFINITEPAY_TAP,
-                PaymentProviderEnum.INFINITEPAY, amount, request.clientRequestId(), Instant.now(clock));
-        // Dados do dispositivo: apenas informativos, nunca confirmação.
-        payment.setStatus(PaymentStatusEnum.DEVICE_REPORTED);
-        payment.setTapPaymentMethod(request.paymentMethod());
-        payment.setInstallments(request.installments());
-        applyReport(payment, request.report(), order.getEstablishment().getId());
-        payment.setReportedAt(payment.getCreatedAt());
-        paymentRepository.save(payment);
-        audit(order, payment, OrderAuditActionEnum.TAP_DEVICE_REPORTED, link.getUser(), null);
-
-        return new Registration(toSummary(order), true);
-    }
-
     // ---------------------------------------------------------------------
     // Conciliação (somente OWNER)
     // ---------------------------------------------------------------------
@@ -217,6 +206,10 @@ public class OrderPaymentService {
                 if (!p.getOrder().getId().equals(order.getId()) || p.getMethod() != PaymentMethodEnum.INFINITEPAY_TAP) {
                     throw new ApiException(HttpStatus.CONFLICT, CODE_IDEMPOTENCY_KEY_REUSED,
                             "Este identificador de requisição já foi usado em outro pagamento.");
+                }
+                if (!sameTapStart(p, request)) {
+                    throw new ApiException(HttpStatus.CONFLICT, CODE_IDEMPOTENCY_KEY_REUSED,
+                            "Este identificador de requisição já foi usado com outro valor, modalidade ou parcelas.");
                 }
                 return TapStartResponse.of(p, documentCipher.tryDecrypt(p.getSentDocNumber(), order.getEstablishment().getId()),
                         toSummary(order, true), false);
@@ -254,15 +247,24 @@ public class OrderPaymentService {
      *   <li>{@code orderId} ausente ou diferente da referência da tentativa:
      *       recusado (422), auditado e sem nenhuma mudança no pagamento ou na
      *       reserva.</li>
-     *   <li>Mesmo retorno repetido (mesmo order_id e NSU): devolve o estado
-     *       atual sem registrar de novo.</li>
+     *   <li>Mesmo retorno repetido (mesmo order_id e NSU) em DEVICE_REPORTED
+     *       ou CONFIRMED: devolve o estado atual sem registrar de novo.</li>
+     *   <li>NSU diferente do registrado (DEVICE_REPORTED ou CONFIRMED):
+     *       divergente (409 TAP_DEVICE_REPORT_DIVERGENT).</li>
+     *   <li>Depois de CANCELED ou REJECTED: tardio (409 TAP_DEVICE_REPORT_LATE),
+     *       aceito mesmo com a comanda já fechada.</li>
      * </ul>
+     * Tardio e divergente geram um incidente (V10) e um evento de auditoria
+     * próprio, sem alterar o pagamento, a reserva nem o saldo. O mesmo
+     * retorno repetido não gera um segundo incidente.
      */
     @Transactional(noRollbackFor = TapReportRejectedException.class)
     public OrderFinancialSummaryResponse reportDevice(UUID orderId, UUID paymentId, TapDeviceReportRequest report,
                                                       String email, String header) {
         UserEstablishment link = requireOwner(email, header);
-        OrderModel order = lockOpenOrder(orderId, link);
+        // Travada em qualquer estado: um retorno tardio pode chegar com a comanda fechada.
+        OrderModel order = orderRepository.lockByIdAndEstablishmentId(orderId, link.getEstablishment().getId())
+                .orElseThrow(() -> orderNotFound(orderId));
         OrderPaymentModel payment = requireTap(order, paymentId);
 
         String reportedOrderId = blankToNull(report.orderId());
@@ -276,14 +278,21 @@ public class OrderPaymentService {
                     : "O order_id do retorno não corresponde a esta tentativa.");
         }
 
-        if (payment.getStatus() == PaymentStatusEnum.DEVICE_REPORTED
-                && reference.equals(payment.getReportedOrderId())
-                && java.util.Objects.equals(payment.getTransactionNsu(), blankToNull(report.transactionNsu()))) {
-            return toSummary(order, true);
+        switch (payment.getStatus()) {
+            case DEVICE_REPORTED, CONFIRMED -> {
+                if (reference.equals(payment.getReportedOrderId())
+                        && Objects.equals(payment.getTransactionNsu(), blankToNull(report.transactionNsu()))) {
+                    return toSummary(order, true);
+                }
+                throw recordIncident(order, payment, report, TapDeviceIncidentKindEnum.DIVERGENT, link);
+            }
+            case CANCELED, REJECTED -> throw recordIncident(order, payment, report, TapDeviceIncidentKindEnum.LATE, link);
+            default -> {
+                // PENDING: o caminho normal, com a comanda aberta.
+            }
         }
-        if (payment.getStatus() != PaymentStatusEnum.PENDING) {
-            throw new ApiException(HttpStatus.CONFLICT, CODE_PAYMENT_NOT_STARTED,
-                    "O pagamento não está aguardando o retorno do dispositivo.");
+        if (order.getStatus() != OrderStatusEnum.OPEN) {
+            throw new ApiException(HttpStatus.CONFLICT, CODE_ORDER_NOT_OPEN, "A comanda não está aberta.");
         }
 
         payment.setStatus(PaymentStatusEnum.DEVICE_REPORTED);
@@ -296,12 +305,19 @@ public class OrderPaymentService {
         return toSummary(order, true);
     }
 
-    /** Conciliação (OWNER): única forma de um Tap quitar o saldo. */
+    /**
+     * Conciliação (OWNER): única forma de um Tap quitar o saldo. Exige o
+     * retorno do dispositivo (DEVICE_REPORTED); PENDING não pode ser confirmado.
+     */
     @Transactional
     public OrderFinancialSummaryResponse confirm(UUID orderId, UUID paymentId, String email, String header) {
         UserEstablishment link = requireOwner(email, header);
         OrderModel order = lockOpenOrder(orderId, link);
         OrderPaymentModel payment = requirePending(order, paymentId);
+        if (payment.getStatus() != PaymentStatusEnum.DEVICE_REPORTED) {
+            throw new ApiException(HttpStatus.CONFLICT, CODE_TAP_DEVICE_REPORT_REQUIRED,
+                    "O pagamento só pode ser confirmado depois do retorno do InfinitePay.");
+        }
 
         payment.setStatus(PaymentStatusEnum.CONFIRMED);
         payment.setConfirmedBy(link.getUser());
@@ -330,13 +346,21 @@ public class OrderPaymentService {
         return toSummary(order, true);
     }
 
-    /** Cancelamento da tentativa (OWNER): desistência, distinta da recusa. Libera a reserva. */
+    /**
+     * Cancelamento da tentativa (OWNER): desistência, distinta da recusa.
+     * Somente PENDING; depois do retorno do app (DEVICE_REPORTED) o cliente
+     * pode ter sido cobrado, então só cabe confirmar ou recusar. Libera a reserva.
+     */
     @Transactional
     public OrderFinancialSummaryResponse cancel(UUID orderId, UUID paymentId, String reason,
                                                 String email, String header) {
         UserEstablishment link = requireOwner(email, header);
         OrderModel order = lockOpenOrder(orderId, link);
         OrderPaymentModel payment = requirePending(order, paymentId);
+        if (payment.getStatus() != PaymentStatusEnum.PENDING) {
+            throw new ApiException(HttpStatus.CONFLICT, CODE_TAP_CANCEL_NOT_ALLOWED,
+                    "O InfinitePay já retornou esta tentativa: confira o extrato e confirme ou recuse o pagamento.");
+        }
 
         payment.setStatus(PaymentStatusEnum.CANCELED);
         payment.setCanceledBy(link.getUser());
@@ -603,8 +627,8 @@ public class OrderPaymentService {
         return link.getRole() == UserRoleEnum.OWNER;
     }
 
-    private void audit(OrderModel order, OrderPaymentModel payment, OrderAuditActionEnum action, UserModel actor,
-                       String reason) {
+    private OrderAuditEventModel audit(OrderModel order, OrderPaymentModel payment, OrderAuditActionEnum action,
+                                       UserModel actor, String reason) {
         OrderAuditEventModel event = new OrderAuditEventModel();
         event.setEstablishment(order.getEstablishment());
         event.setOrder(order);
@@ -614,7 +638,7 @@ public class OrderPaymentService {
         event.setOccurredAt(Instant.now(clock));
         event.setAmount(payment != null ? payment.getAmount() : null);
         event.setReason(reason);
-        auditRepository.save(event);
+        return auditRepository.save(event);
     }
 
     /** Auditoria da remoção de item: snapshot do item antes de apagá-lo. */
@@ -667,13 +691,116 @@ public class OrderPaymentService {
                 p.getCreatedBy() != null ? p.getCreatedBy().getName() : null,
                 p.getCreatedAt(), p.getConfirmedAt(), p.getRejectedAt(), p.getRejectionReason(),
                 p.getTapPaymentMethod(), p.getInstallments(), p.getReportedOrderId(), p.getCardBrand(),
-                p.getDeviceUserId(), p.getDeviceAccessId(), p.getMerchantHandle(), returnedDoc,
+                p.getDeviceUserId(), p.getDeviceAccessId(), p.getMerchantHandle(), maskDocument(returnedDoc),
                 p.getDeviceWarning(),
                 p.getSentHandle(),
-                com.lucasmaciel404.pdv_api.service.infinitepay.DocumentMask.mask(sentDoc),
+                maskDocument(sentDoc),
                 handleMatches(p),
-                documentMatches(sentDoc, returnedDoc)
+                documentMatches(sentDoc, returnedDoc),
+                p.getMethod() == PaymentMethodEnum.INFINITEPAY_TAP
+                        ? incidentRepository.findAllByPayment_IdOrderByReportedAtAsc(p.getId()).stream()
+                                .map(i -> toIncidentResponse(i, establishmentId)).toList()
+                        : List.of()
         );
+    }
+
+    private TapDeviceIncidentResponse toIncidentResponse(OrderPaymentDeviceIncidentModel i, UUID establishmentId) {
+        return new TapDeviceIncidentResponse(
+                i.getId(), i.getKind(), i.getPaymentStatus(), i.getReportedAt(),
+                i.getReportedBy() != null ? i.getReportedBy().getName() : null,
+                i.getReportedOrderId(), i.getTransactionNsu(), i.getAuthorizationCode(), i.getCardBrand(),
+                i.getDeviceUserId(), i.getDeviceAccessId(), i.getMerchantHandle(),
+                maskDocument(documentCipher.tryDecrypt(i.getMerchantDocument(), establishmentId)),
+                i.getDeviceWarning()
+        );
+    }
+
+    /** Nenhuma resposta devolve o documento completo: só os 4 últimos dígitos. */
+    private static String maskDocument(String document) {
+        return com.lucasmaciel404.pdv_api.service.infinitepay.DocumentMask.mask(
+                com.lucasmaciel404.pdv_api.service.infinitepay.DocumentMask.digits(document));
+    }
+
+    /**
+     * Repetição do início: mesma modalidade e parcelas, e mesmo valor. Sem
+     * {@code amount} (todo o saldo) vale o valor já reservado na tentativa original.
+     */
+    private static boolean sameTapStart(OrderPaymentModel p, TapStartRequest request) {
+        return p.getTapPaymentMethod() == request.paymentMethod()
+                && Objects.equals(p.getInstallments(), request.installments())
+                && (request.amount() == null || OrderTotals.money(request.amount()).compareTo(p.getAmount()) == 0);
+    }
+
+    /**
+     * Retorno tardio ou divergente: grava o incidente (documento criptografado)
+     * e um evento de auditoria próprio, sem tocar no pagamento. O mesmo
+     * retorno repetido (mesma impressão digital) não gera novo registro.
+     * Devolve a exceção a lançar; a transação não é desfeita.
+     */
+    private TapReportRejectedException recordIncident(OrderModel order, OrderPaymentModel payment,
+                                                      TapDeviceReportRequest report, TapDeviceIncidentKindEnum kind,
+                                                      UserEstablishment link) {
+        UUID establishmentId = order.getEstablishment().getId();
+        String fingerprint = fingerprint(report);
+        if (!incidentRepository.existsByPayment_IdAndFingerprint(payment.getId(), fingerprint)) {
+            OrderAuditEventModel event = audit(order, payment,
+                    kind == TapDeviceIncidentKindEnum.LATE
+                            ? OrderAuditActionEnum.TAP_DEVICE_REPORT_LATE
+                            : OrderAuditActionEnum.TAP_DEVICE_REPORT_DIVERGENT,
+                    link.getUser(),
+                    (kind == TapDeviceIncidentKindEnum.LATE ? "retorno após " : "NSU divergente com o pagamento ")
+                            + payment.getStatus());
+
+            OrderPaymentDeviceIncidentModel incident = new OrderPaymentDeviceIncidentModel();
+            incident.setEstablishment(order.getEstablishment());
+            incident.setOrder(order);
+            incident.setPayment(payment);
+            incident.setAuditEvent(event);
+            incident.setKind(kind);
+            incident.setPaymentStatus(payment.getStatus());
+            incident.setReportedOrderId(blankToNull(report.orderId()));
+            incident.setTransactionNsu(blankToNull(report.transactionNsu()));
+            incident.setAuthorizationCode(blankToNull(report.authorizationCode()));
+            incident.setCardBrand(blankToNull(report.cardBrand()));
+            incident.setDeviceUserId(blankToNull(report.userId()));
+            incident.setDeviceAccessId(blankToNull(report.accessId()));
+            incident.setMerchantHandle(blankToNull(report.handle()));
+            incident.setMerchantDocument(documentCipher.encrypt(blankToNull(report.merchantDocument()), establishmentId));
+            incident.setDeviceWarning(blankToNull(report.warning()));
+            incident.setFingerprint(fingerprint);
+            incident.setReportedBy(link.getUser());
+            incident.setReportedAt(Instant.now(clock));
+            incidentRepository.save(incident);
+        }
+
+        return kind == TapDeviceIncidentKindEnum.LATE
+                ? new TapReportRejectedException(HttpStatus.CONFLICT, CODE_TAP_DEVICE_REPORT_LATE,
+                        "Retorno do InfinitePay recebido depois de a tentativa ser encerrada (" + payment.getStatus()
+                                + "). Foi registrado para conferência; nada foi alterado.")
+                : new TapReportRejectedException(HttpStatus.CONFLICT, CODE_TAP_DEVICE_REPORT_DIVERGENT,
+                        "Retorno do InfinitePay com NSU diferente do já registrado. Foi registrado para conferência; "
+                                + "nada foi alterado.");
+    }
+
+    /** SHA-256 do retorno normalizado (campos em ordem fixa; documento só com dígitos). */
+    static String fingerprint(TapDeviceReportRequest report) {
+        String canonical = String.join("\u001f",
+                Objects.toString(blankToNull(report.orderId()), ""),
+                Objects.toString(blankToNull(report.transactionNsu()), ""),
+                Objects.toString(blankToNull(report.authorizationCode()), ""),
+                Objects.toString(blankToNull(report.cardBrand()), ""),
+                Objects.toString(blankToNull(report.userId()), ""),
+                Objects.toString(blankToNull(report.accessId()), ""),
+                Objects.toString(blankToNull(report.handle()), ""),
+                Objects.toString(com.lucasmaciel404.pdv_api.service.infinitepay.DocumentMask
+                        .digits(blankToNull(report.merchantDocument())), ""),
+                Objects.toString(blankToNull(report.warning()), ""));
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(canonical.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 indisponível", e);
+        }
     }
 
     private static EntityNotFoundException orderNotFound(UUID orderId) {

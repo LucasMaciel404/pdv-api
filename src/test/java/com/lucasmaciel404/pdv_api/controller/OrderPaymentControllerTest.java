@@ -78,6 +78,22 @@ class OrderPaymentControllerTest {
                 .andExpect(jsonPath("$.code").value(OrderPaymentService.CODE_PAYMENT_EXCEEDS_BALANCE));
     }
 
+    @Test
+    void legacyTapRouteIsGoneAndNeverReachesTheService() throws Exception {
+        // Corpo completo da rota antiga (valor, NSU, autorização): nada é registrado.
+        String legacyBody = "{\"amount\":27.50,\"transactionNsu\":\"NSU-1\",\"authorizationCode\":\"AUT-1\","
+                + "\"paymentMethod\":\"DEBIT\",\"orderId\":\"x\"}";
+        for (String body : new String[]{legacyBody, "{}", ""}) {
+            mockMvc.perform(post("/order/" + ORDER + "/payments/infinitepay-tap")
+                            .principal(auth)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isGone())
+                    .andExpect(jsonPath("$.code").value(OrderPaymentController.CODE_TAP_LEGACY_ROUTE_REMOVED));
+        }
+        org.mockito.Mockito.verifyNoInteractions(service);
+    }
+
     private org.springframework.test.web.servlet.ResultActions cash(String body) throws Exception {
         return mockMvc.perform(post("/order/" + ORDER + "/payments/cash")
                 .principal(auth)

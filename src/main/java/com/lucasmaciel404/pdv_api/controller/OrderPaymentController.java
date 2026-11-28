@@ -3,12 +3,12 @@ package com.lucasmaciel404.pdv_api.controller;
 import com.lucasmaciel404.pdv_api.dto.request.CashPaymentRequest;
 import com.lucasmaciel404.pdv_api.dto.request.RejectPaymentRequest;
 import com.lucasmaciel404.pdv_api.dto.request.ServiceFeeWaiverRequest;
-import com.lucasmaciel404.pdv_api.dto.request.TapPaymentRequest;
 import com.lucasmaciel404.pdv_api.dto.request.TapStartRequest;
 import com.lucasmaciel404.pdv_api.dto.request.TapDeviceReportRequest;
 import com.lucasmaciel404.pdv_api.dto.response.TapStartResponse;
 import com.lucasmaciel404.pdv_api.dto.response.OrderPaymentResponse;
 import com.lucasmaciel404.pdv_api.dto.response.OrderFinancialSummaryResponse;
+import com.lucasmaciel404.pdv_api.exception.ApiException;
 import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
 import com.lucasmaciel404.pdv_api.service.payment.OrderPaymentService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -36,7 +36,10 @@ import java.util.UUID;
  * <ul>
  *   <li>GET  /order/{id}/payments — WAITER/OWNER</li>
  *   <li>POST /order/{id}/payments/cash — WAITER/OWNER (201; 200 se repetição)</li>
- *   <li>POST /order/{id}/payments/infinitepay-tap — OWNER (201; 200 se repetição)</li>
+ *   <li>POST /order/{id}/payments/infinitepay-tap/start — OWNER</li>
+ *   <li>POST /order/{id}/payments/{paymentId}/device-report — OWNER</li>
+ *   <li>POST /order/{id}/payments/{paymentId}/cancel — OWNER</li>
+ *   <li>POST /order/{id}/payments/infinitepay-tap — removida (410)</li>
  *   <li>POST /order/{id}/payments/{paymentId}/confirm — OWNER</li>
  *   <li>POST /order/{id}/payments/{paymentId}/reject — OWNER</li>
  *   <li>PUT  /order/{id}/service-fee-waiver — OWNER</li>
@@ -47,6 +50,8 @@ import java.util.UUID;
 @RequestMapping("/order/{orderId}")
 @RequiredArgsConstructor
 public class OrderPaymentController {
+
+    public static final String CODE_TAP_LEGACY_ROUTE_REMOVED = "TAP_LEGACY_ROUTE_REMOVED";
 
     private final OrderPaymentService paymentService;
 
@@ -73,20 +78,22 @@ public class OrderPaymentController {
         return created(paymentService.registerCash(orderId, request, authentication.getName(), establishmentId));
     }
 
-    @Operation(summary = "InfiniteTap: rota antiga de retorno direto",
-            description = "Somente OWNER. Compatibilidade: registra DEVICE_REPORTED sem início prévio (sem conferência de order_id). Mínimo R$ 1,00. Prefira start + device-report.")
+    /**
+     * Removida: registrava DEVICE_REPORTED sem início prévio, sem conferência
+     * do order_id nem da conta enviada, contornando start → device-report →
+     * confirmação. Nenhum consumidor (o Mobile não a usa). Responde 410 sem
+     * ler o corpo nem registrar nada.
+     */
+    @Operation(summary = "InfiniteTap: rota antiga (removida)", deprecated = true,
+            description = "Removida. Sempre 410 TAP_LEGACY_ROUTE_REMOVED, sem registrar nada. Use start + device-report + confirm.")
     @PostMapping("/payments/infinitepay-tap")
-    public ResponseEntity<OrderFinancialSummaryResponse> tap(
-            @PathVariable UUID orderId,
-            @Valid @RequestBody TapPaymentRequest request,
-            Authentication authentication,
-            @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false) String establishmentId
-    ) {
-        return created(paymentService.reportTap(orderId, request, authentication.getName(), establishmentId));
+    public ResponseEntity<OrderFinancialSummaryResponse> tap(@PathVariable UUID orderId) {
+        throw new ApiException(HttpStatus.GONE, CODE_TAP_LEGACY_ROUTE_REMOVED,
+                "Rota removida. Use POST /order/{id}/payments/infinitepay-tap/start e depois o device-report.");
     }
 
     @Operation(summary = "InfiniteTap: confirmar (conciliação manual)",
-            description = "Somente OWNER. PENDING ou DEVICE_REPORTED para CONFIRMED. Único passo que quita o saldo. 409 PAYMENT_NOT_PENDING.")
+            description = "Somente OWNER. Somente DEVICE_REPORTED para CONFIRMED (exige o retorno do app). Único passo que quita o saldo. 409 TAP_DEVICE_REPORT_REQUIRED (ainda PENDING), PAYMENT_NOT_PENDING.")
     @PostMapping("/payments/{paymentId}/confirm")
     public ResponseEntity<OrderFinancialSummaryResponse> confirm(
             @PathVariable UUID orderId,
@@ -98,7 +105,7 @@ public class OrderPaymentController {
     }
 
     @Operation(summary = "InfiniteTap: recusar na conciliação",
-            description = "Somente OWNER. Para REJECTED; libera a reserva. Corpo opcional {\"reason\"}.")
+            description = "Somente OWNER. PENDING ou DEVICE_REPORTED para REJECTED; libera a reserva. Corpo opcional {\"reason\"}.")
     @PostMapping("/payments/{paymentId}/reject")
     public ResponseEntity<OrderFinancialSummaryResponse> reject(
             @PathVariable UUID orderId,
@@ -129,7 +136,7 @@ public class OrderPaymentController {
 
     /** OWNER: retorno do app InfinitePay (DEVICE_REPORTED). Não confirma o pagamento. */
     @Operation(summary = "InfiniteTap: retorno do dispositivo",
-            description = "Somente OWNER. Repassa os parâmetros da result_url. orderId deve ser a reference da tentativa (422 TAP_ORDER_ID_MISMATCH, auditado, reserva mantida). Para DEVICE_REPORTED: nunca confirma, com ou sem warning. Retorno idêntico repetido é idempotente.")
+            description = "Somente OWNER. Repassa os parâmetros da result_url. orderId deve ser a reference da tentativa (422 TAP_ORDER_ID_MISMATCH, auditado, reserva mantida). Para DEVICE_REPORTED: nunca confirma, com ou sem warning. Retorno idêntico repetido é idempotente. NSU diferente do registrado: 409 TAP_DEVICE_REPORT_DIVERGENT; depois de CANCELED/REJECTED: 409 TAP_DEVICE_REPORT_LATE. Os dois ficam registrados (incidente + auditoria) sem alterar pagamento, reserva ou saldo.")
     @PostMapping("/payments/{paymentId}/device-report")
     public ResponseEntity<OrderFinancialSummaryResponse> deviceReport(
             @PathVariable UUID orderId,
@@ -145,7 +152,7 @@ public class OrderPaymentController {
 
     /** OWNER: cancela a tentativa (distinto da recusa). Libera a reserva. */
     @Operation(summary = "InfiniteTap: cancelar tentativa",
-            description = "Somente OWNER. Para CANCELED (desistência, distinta da recusa); libera a reserva.")
+            description = "Somente OWNER. Somente PENDING para CANCELED (desistência, distinta da recusa); libera a reserva. 409 TAP_CANCEL_NOT_ALLOWED depois do retorno do app (DEVICE_REPORTED): confirme ou recuse.")
     @PostMapping("/payments/{paymentId}/cancel")
     public ResponseEntity<OrderFinancialSummaryResponse> cancel(
             @PathVariable UUID orderId,
@@ -160,7 +167,7 @@ public class OrderPaymentController {
 
     /** OWNER: detalhes de um pagamento (NSU, autorização, conciliação). */
     @Operation(summary = "Detalhe de um pagamento",
-            description = "Somente OWNER. Inclui NSU, autorização, metadados do retorno, conta enviada (snapshot, documento mascarado) e handleMatches/documentMatches, que são apenas informativos.")
+            description = "Somente OWNER. Inclui NSU, autorização, metadados do retorno, conta enviada (snapshot) e handleMatches/documentMatches, que são apenas informativos, e os retornos tardios ou divergentes (deviceIncidents). Documentos sempre mascarados.")
     @GetMapping("/payments/{paymentId}")
     public ResponseEntity<OrderPaymentResponse> detail(
             @PathVariable UUID orderId,

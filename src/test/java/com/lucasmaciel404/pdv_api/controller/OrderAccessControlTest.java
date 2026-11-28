@@ -131,6 +131,7 @@ class OrderAccessControlTest {
                 new com.lucasmaciel404.pdv_api.service.payment.OrderPaymentService(orderRepository, orderItemsRepository,
                         paymentRepository, resolver,
                         mock(com.lucasmaciel404.pdv_api.repository.OrderAuditEventRepository.class),
+                        mock(com.lucasmaciel404.pdv_api.repository.OrderPaymentDeviceIncidentRepository.class),
                         mock(com.lucasmaciel404.pdv_api.service.infinitepay.InfinitePayConfigService.class),
                         new com.lucasmaciel404.pdv_api.service.crypto.DocumentCipher("", ""),
                         java.time.Clock.systemUTC()));

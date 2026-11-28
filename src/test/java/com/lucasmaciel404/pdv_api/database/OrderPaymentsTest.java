@@ -8,9 +8,9 @@ import com.lucasmaciel404.pdv_api.dto.enums.model.PaymentStatusEnum;
 import com.lucasmaciel404.pdv_api.dto.enums.model.TableStatusEnum;
 import com.lucasmaciel404.pdv_api.dto.enums.model.UserRoleEnum;
 import com.lucasmaciel404.pdv_api.dto.request.CashPaymentRequest;
-import com.lucasmaciel404.pdv_api.dto.request.TapPaymentRequest;
 import com.lucasmaciel404.pdv_api.dto.request.TapStartRequest;
 import com.lucasmaciel404.pdv_api.dto.request.TapDeviceReportRequest;
+import com.lucasmaciel404.pdv_api.dto.enums.model.TapDeviceIncidentKindEnum;
 import com.lucasmaciel404.pdv_api.dto.enums.model.TapPaymentMethodEnum;
 import com.lucasmaciel404.pdv_api.dto.response.OrderFinancialSummaryResponse;
 import com.lucasmaciel404.pdv_api.exception.ApiException;
@@ -111,6 +111,7 @@ class OrderPaymentsTest {
     @Autowired private com.lucasmaciel404.pdv_api.repository.EstablishmentInfinitePayConfigRepository infinitePayConfigs;
     @Autowired private com.lucasmaciel404.pdv_api.service.infinitepay.InfinitePayConfigService configService;
     @Autowired private com.lucasmaciel404.pdv_api.repository.OrderAuditEventRepository auditRepository;
+    @Autowired private com.lucasmaciel404.pdv_api.repository.OrderPaymentDeviceIncidentRepository incidentRepository;
 
     // ---------- cálculo e fechamento ----------
 
@@ -143,7 +144,7 @@ class OrderPaymentsTest {
         assertThat(cash.payments().getFirst().status()).isEqualTo(PaymentStatusEnum.CONFIRMED);
 
         // OWNER: restante no Tap, pendente de conciliação.
-        var tap = payments.reportTap(order.getId(), tap("17.50", null), s.owner, null).summary();
+        var tap = reportedTap(order, "17.50", "NSU-1", null, s.owner);
         assertMoney(tap.pendingAmount(), "17.50");
         assertMoney(tap.balanceDue(), "17.50");
         assertMoney(tap.availableToPay(), "0.00");
@@ -264,13 +265,12 @@ class OrderPaymentsTest {
         Shop s = shop();
         OrderModel order = s.open();
 
-        assertThatThrownBy(() -> payments.reportTap(order.getId(), tap("10.00", null), s.waiter, null))
+        assertThatThrownBy(() -> payments.startTap(order.getId(), debit(new BigDecimal("10.00"), null), s.waiter, null))
                 .isInstanceOf(ResponseStatusException.class);
-        assertApiCode(() -> payments.reportTap(order.getId(), tap("27.51", null), s.owner, null),
+        assertApiCode(() -> payments.startTap(order.getId(), debit(new BigDecimal("27.51"), null), s.owner, null),
                 OrderPaymentService.CODE_PAYMENT_EXCEEDS_BALANCE);
 
-        payments.reportTap(order.getId(), new TapPaymentRequest(new BigDecimal("27.50"), "NSU-123", "AUT-9", null),
-                s.owner, null);
+        reportedTap(order, "27.50", "NSU-123", "AUT-9", s.owner);
         UUID tapId = paymentOf(order, PaymentMethodEnum.INFINITEPAY_TAP);
 
         // O valor pendente fica reservado.
@@ -392,7 +392,7 @@ class OrderPaymentsTest {
         Shop a = shop();
         Shop b = shop();
         OrderModel order = a.open();
-        payments.reportTap(order.getId(), tap("5.00", null), a.owner, null);
+        reportedTap(order, "5.00", "NSU-A", null, a.owner);
         UUID tapId = paymentOf(order, PaymentMethodEnum.INFINITEPAY_TAP);
 
         assertThatThrownBy(() -> payments.summary(order.getId(), b.owner, null))
@@ -447,7 +447,7 @@ class OrderPaymentsTest {
                 results.add(pool.submit(() -> {
                     start.await();
                     try {
-                        payments.reportTap(order.getId(), tap("27.50", null), s.owner, null);
+                        payments.startTap(order.getId(), debit(new BigDecimal("27.50"), null), s.owner, null);
                         return true;
                     } catch (ApiException e) {
                         return false;
@@ -473,7 +473,7 @@ class OrderPaymentsTest {
         assertThatThrownBy(() -> payments.reject(order.getId(), tapId, "x", s.waiter, null))
                 .isInstanceOf(ResponseStatusException.class);
         assertThat(paymentRepository.findById(tapId).orElseThrow().getStatus())
-                .isEqualTo(PaymentStatusEnum.DEVICE_REPORTED);
+                .isEqualTo(PaymentStatusEnum.PENDING);
     }
 
     // ---------- ciclo do InfiniteTap (V6) ----------
@@ -505,7 +505,7 @@ class OrderPaymentsTest {
         assertApiCode(() -> orderService.closeByOrderId(order.getId(), s.owner, null),
                 OrderPaymentService.CODE_BALANCE_DUE);
         assertApiCode(() -> payments.reportDevice(order.getId(), start.paymentId(), report(start.paymentId(), "NSU-2", null), s.owner, null),
-                OrderPaymentService.CODE_PAYMENT_NOT_STARTED);
+                OrderPaymentService.CODE_TAP_DEVICE_REPORT_DIVERGENT);
 
         assertMoney(payments.confirm(order.getId(), start.paymentId(), s.owner, null).paidAmount(), "27.50");
         orderService.closeByOrderId(order.getId(), s.owner, null);
@@ -513,7 +513,7 @@ class OrderPaymentsTest {
         assertThat(auditRepository.findAllByOrder_IdOrderByOccurredAtAsc(order.getId()))
                 .extracting(e -> e.getAction())
                 .containsExactly(OrderAuditActionEnum.TAP_STARTED, OrderAuditActionEnum.TAP_DEVICE_REPORTED,
-                        OrderAuditActionEnum.TAP_CONFIRMED);
+                        OrderAuditActionEnum.TAP_DEVICE_REPORT_DIVERGENT, OrderAuditActionEnum.TAP_CONFIRMED);
     }
 
     @Test
@@ -685,8 +685,8 @@ class OrderPaymentsTest {
 
         assertApiCode(() -> payments.startTap(order.getId(), debit(new BigDecimal("0.99"), null), s.owner, null),
                 OrderPaymentService.CODE_TAP_AMOUNT_BELOW_MINIMUM);
-        assertApiCode(() -> payments.reportTap(order.getId(), tap("0.50", null), s.owner, null),
-                OrderPaymentService.CODE_TAP_AMOUNT_BELOW_MINIMUM);
+        assertApiCode(() -> payments.startTap(order.getId(), credit("1.50", 2), s.owner, null),
+                OrderPaymentService.CODE_TAP_INSTALLMENTS_INVALID);
 
         assertThat(paymentRepository.findAllByOrder_IdOrderByCreatedAtAsc(order.getId())).isEmpty();
         assertThat(auditRepository.findAllByOrder_IdOrderByOccurredAtAsc(order.getId())).isEmpty();
@@ -761,7 +761,7 @@ class OrderPaymentsTest {
         assertThat(detail.deviceUserId()).isEqualTo("user-77");
         assertThat(detail.deviceAccessId()).isEqualTo("access-88");
         assertThat(detail.merchantHandle()).isEqualTo("merchant_dev_4");
-        assertThat(detail.merchantDocument()).isEqualTo("27.346.981/0001-44");
+        assertThat(detail.merchantDocumentMasked()).isEqualTo("**********0144");
         assertThat(detail.deviceWarning()).isEqualTo("installments is empty");
         assertThat(detail.tapPaymentMethod()).isEqualTo(TapPaymentMethodEnum.CREDIT);
         assertThat(detail.installments()).isEqualTo(3);
@@ -812,23 +812,29 @@ class OrderPaymentsTest {
         assertMoney(again.pendingAmount(), "10.00");
         assertThat(auditRepository.findAllByOrder_IdOrderByOccurredAtAsc(order.getId()))
                 .filteredOn(e -> e.getAction() == OrderAuditActionEnum.TAP_DEVICE_REPORTED).hasSize(1);
-        // Outro NSU para a mesma tentativa não é aceito.
-        assertApiCode(() -> payments.reportDevice(order.getId(), id, report(id, "NSU-2", null), s.owner, null),
-                OrderPaymentService.CODE_PAYMENT_NOT_STARTED);
+        assertThat(incidentRepository.findAllByPayment_IdOrderByReportedAtAsc(id)).isEmpty();
     }
 
     @Test
     void waiterNeverSeesTapMetadataAndLegacyTapRowsStayCompatible() {
         Shop s = shop();
         OrderModel order = s.open();
-        // Linha como a V5/V6 gravavam: sem modalidade, parcelas ou metadados (NULL).
-        var legacy = payments.reportTap(order.getId(), tap("5.00", null), s.owner, null);
-        UUID legacyId = paymentOf(order, PaymentMethodEnum.INFINITEPAY_TAP);
+        // Linha como a rota antiga gravava (V5/V6): DEVICE_REPORTED direto, sem
+        // modalidade, parcelas, conta enviada nem metadados (NULL).
+        UUID legacyId = UUID.randomUUID();
+        jdbc.update("""
+                insert into order_payments (id, order_id, establishment_id, method, provider, status, amount,
+                    created_by, created_at, reported_at)
+                values (?, ?, ?, 'INFINITEPAY_TAP', 'INFINITEPAY', 'DEVICE_REPORTED', 5.00, ?, now(), now())
+                """, legacyId, order.getId(), s.establishment.getId(),
+                userRepository.findByEmail(s.owner).orElseThrow().getId());
         var legacyDetail = payments.detail(order.getId(), legacyId, s.owner, null);
         assertThat(legacyDetail.tapPaymentMethod()).isNull();
         assertThat(legacyDetail.installments()).isNull();
         assertThat(legacyDetail.cardBrand()).isNull();
-        assertMoney(legacy.summary().pendingAmount(), "5.00");
+        assertThat(legacyDetail.deviceIncidents()).isEmpty();
+        assertMoney(payments.summary(order.getId(), s.owner, null).pendingAmount(), "5.00");
+        // Linhas antigas já em DEVICE_REPORTED continuam conciliáveis.
         payments.confirm(order.getId(), legacyId, s.owner, null);
 
         var start = payments.startTap(order.getId(), credit("12.00", 2), s.owner, null);
@@ -927,7 +933,7 @@ class OrderPaymentsTest {
         assertThat(detail.sentHandle()).isEqualTo(s.account.getHandle());
         assertThat(detail.sentDocNumberMasked()).isEqualTo("**********0144");
         assertThat(detail.merchantHandle()).isEqualTo("outra_conta");
-        assertThat(detail.merchantDocument()).isEqualTo("11.111.111/0001-11");
+        assertThat(detail.merchantDocumentMasked()).isEqualTo("**********0111");
         assertThat(detail.handleMatches()).isFalse();
         assertThat(detail.documentMatches()).isFalse();
         assertThat(detail.status()).isEqualTo(PaymentStatusEnum.DEVICE_REPORTED);
@@ -975,10 +981,10 @@ class OrderPaymentsTest {
                     .doesNotContain("27.346.981");
         }
 
-        // OWNER: máscara, documento devolvido e comparação funcionam sobre os valores decriptados.
+        // OWNER: máscara e comparação funcionam sobre os valores decriptados.
         assertThat(configService.get(est, s.owner).docNumberMasked()).isEqualTo("**********0144");
         var detail = payments.detail(order.getId(), start.paymentId(), s.owner, null);
-        assertThat(detail.merchantDocument()).isEqualTo("27.346.981/0001-44");
+        assertThat(detail.merchantDocumentMasked()).isEqualTo("**********0144");
         assertThat(detail.sentDocNumberMasked()).isEqualTo("**********0144");
         assertThat(detail.documentMatches()).isTrue();
 
@@ -1036,7 +1042,274 @@ class OrderPaymentsTest {
                 .isInstanceOf(DataIntegrityViolationException.class);
     }
 
+    // ---------- endurecimento do InfiniteTap (V10) ----------
+
+    @Test
+    void confirmRequiresTheDeviceReportAndCancelIsOnlyForPending() {
+        Shop s = shop();
+        OrderModel order = s.open();
+
+        // PENDING: não confirma; cancela.
+        UUID pending = payments.startTap(order.getId(), debit(new BigDecimal("10.00"), null), s.owner, null).paymentId();
+        assertApiCode(() -> payments.confirm(order.getId(), pending, s.owner, null),
+                OrderPaymentService.CODE_TAP_DEVICE_REPORT_REQUIRED);
+        assertThat(paymentRepository.findById(pending).orElseThrow().getStatus()).isEqualTo(PaymentStatusEnum.PENDING);
+        assertMoney(payments.summary(order.getId(), s.owner, null).paidAmount(), "0.00");
+        assertMoney(payments.summary(order.getId(), s.owner, null).pendingAmount(), "10.00");
+        var canceled = payments.cancel(order.getId(), pending, "Cliente desistiu", s.owner, null);
+        assertMoney(canceled.pendingAmount(), "0.00");
+        assertMoney(canceled.availableToPay(), "27.50");
+
+        // DEVICE_REPORTED: não cancela (reserva mantida); confirma.
+        UUID reported = payments.startTap(order.getId(), debit(new BigDecimal("10.00"), null), s.owner, null).paymentId();
+        payments.reportDevice(order.getId(), reported, report(reported, "NSU-1", "AUT-1"), s.owner, null);
+        assertApiCode(() -> payments.cancel(order.getId(), reported, "tarde demais", s.owner, null),
+                OrderPaymentService.CODE_TAP_CANCEL_NOT_ALLOWED);
+        assertThat(paymentRepository.findById(reported).orElseThrow().getStatus())
+                .isEqualTo(PaymentStatusEnum.DEVICE_REPORTED);
+        assertMoney(payments.summary(order.getId(), s.owner, null).pendingAmount(), "10.00");
+        // WAITER continua sem cancelar nem confirmar.
+        assertThatThrownBy(() -> payments.cancel(order.getId(), reported, null, s.waiter, null))
+                .isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> payments.confirm(order.getId(), reported, s.waiter, null))
+                .isInstanceOf(ResponseStatusException.class);
+
+        var confirmed = payments.confirm(order.getId(), reported, s.owner, null);
+        assertMoney(confirmed.paidAmount(), "10.00");
+        assertMoney(confirmed.pendingAmount(), "0.00");
+
+        // Recusa continua valendo para PENDING e para DEVICE_REPORTED.
+        UUID rejectedPending = payments.startTap(order.getId(), debit(new BigDecimal("5.00"), null), s.owner, null).paymentId();
+        payments.reject(order.getId(), rejectedPending, "App não abriu", s.owner, null);
+        assertThat(paymentRepository.findById(rejectedPending).orElseThrow().getStatus())
+                .isEqualTo(PaymentStatusEnum.REJECTED);
+
+        assertThat(auditRepository.findAllByOrder_IdOrderByOccurredAtAsc(order.getId()))
+                .extracting(e -> e.getAction())
+                .containsExactly(OrderAuditActionEnum.TAP_STARTED, OrderAuditActionEnum.TAP_CANCELED,
+                        OrderAuditActionEnum.TAP_STARTED, OrderAuditActionEnum.TAP_DEVICE_REPORTED,
+                        OrderAuditActionEnum.TAP_CONFIRMED, OrderAuditActionEnum.TAP_STARTED,
+                        OrderAuditActionEnum.TAP_REJECTED);
+    }
+
+    @Test
+    void lateReportsAfterCancelAndRejectAreRecordedOnceWithoutTouchingTheBalance() {
+        Shop s = shop();
+        OrderModel order = s.open();
+
+        UUID canceled = payments.startTap(order.getId(), debit(new BigDecimal("10.00"), null), s.owner, null).paymentId();
+        payments.cancel(order.getId(), canceled, "Cliente desistiu", s.owner, null);
+
+        UUID rejected = payments.startTap(order.getId(), debit(new BigDecimal("10.00"), null), s.owner, null).paymentId();
+        payments.reportDevice(order.getId(), rejected, report(rejected, "NSU-R", "AUT-R"), s.owner, null);
+        payments.reject(order.getId(), rejected, "Não consta no extrato", s.owner, null);
+
+        var lateAfterCancel = fullReport(canceled, "NSU-LATE-1", "27.346.981/0001-44");
+        assertApiCode(() -> payments.reportDevice(order.getId(), canceled, lateAfterCancel, s.owner, null),
+                OrderPaymentService.CODE_TAP_DEVICE_REPORT_LATE);
+        assertApiCode(() -> payments.reportDevice(order.getId(), rejected, report(rejected, "NSU-LATE-2", "AUT-2"),
+                s.owner, null), OrderPaymentService.CODE_TAP_DEVICE_REPORT_LATE);
+
+        // Mesmo retorno repetido: mesma resposta, nenhum registro novo.
+        assertApiCode(() -> payments.reportDevice(order.getId(), canceled, lateAfterCancel, s.owner, null),
+                OrderPaymentService.CODE_TAP_DEVICE_REPORT_LATE);
+
+        // Pagamentos e saldo intactos.
+        var c = paymentRepository.findById(canceled).orElseThrow();
+        assertThat(c.getStatus()).isEqualTo(PaymentStatusEnum.CANCELED);
+        assertThat(c.getTransactionNsu()).isNull();
+        assertThat(c.getMerchantDocument()).isNull();
+        var r = paymentRepository.findById(rejected).orElseThrow();
+        assertThat(r.getStatus()).isEqualTo(PaymentStatusEnum.REJECTED);
+        assertThat(r.getTransactionNsu()).isEqualTo("NSU-R");
+        var summary = payments.summary(order.getId(), s.owner, null);
+        assertMoney(summary.paidAmount(), "0.00");
+        assertMoney(summary.pendingAmount(), "0.00");
+        assertMoney(summary.availableToPay(), "27.50");
+
+        var canceledIncidents = incidentRepository.findAllByPayment_IdOrderByReportedAtAsc(canceled);
+        assertThat(canceledIncidents).hasSize(1);
+        var incident = canceledIncidents.getFirst();
+        assertThat(incident.getKind()).isEqualTo(TapDeviceIncidentKindEnum.LATE);
+        assertThat(incident.getPaymentStatus()).isEqualTo(PaymentStatusEnum.CANCELED);
+        assertThat(incident.getTransactionNsu()).isEqualTo("NSU-LATE-1");
+        assertThat(incident.getAuthorizationCode()).isEqualTo("AUT-X");
+        assertThat(incident.getCardBrand()).isEqualTo("visa");
+        assertThat(incident.getMerchantDocument()).startsWith("enc:v1:").doesNotContain("27346981000144");
+        assertThat(auditRepository.findById(incident.getAuditEvent().getId()).orElseThrow().getAction())
+                .isEqualTo(OrderAuditActionEnum.TAP_DEVICE_REPORT_LATE);
+        assertThat(incidentRepository.findAllByPayment_IdOrderByReportedAtAsc(rejected))
+                .extracting(i -> i.getTransactionNsu()).containsExactly("NSU-LATE-2");
+        assertThat(auditRepository.findAllByOrder_IdOrderByOccurredAtAsc(order.getId()))
+                .filteredOn(e -> e.getAction() == OrderAuditActionEnum.TAP_DEVICE_REPORT_LATE).hasSize(2);
+
+        // Detalhe do OWNER mostra o incidente, com documento mascarado.
+        var detail = payments.detail(order.getId(), canceled, s.owner, null);
+        assertThat(detail.deviceIncidents()).singleElement().satisfies(i -> {
+            assertThat(i.kind()).isEqualTo(TapDeviceIncidentKindEnum.LATE);
+            assertThat(i.transactionNsu()).isEqualTo("NSU-LATE-1");
+            assertThat(i.merchantDocumentMasked()).isEqualTo("**********0144");
+        });
+        assertThat(detail.toString()).doesNotContain("27346981000144").doesNotContain("27.346.981");
+
+        // Retorno tardio chega com a comanda já fechada: registrado, nada muda.
+        payments.registerCash(order.getId(), cash(null, "30.00"), s.waiter, null);
+        orderService.closeByOrderId(order.getId(), s.owner, null);
+        assertApiCode(() -> payments.reportDevice(order.getId(), canceled, report(canceled, "NSU-LATE-3", null),
+                s.owner, null), OrderPaymentService.CODE_TAP_DEVICE_REPORT_LATE);
+        assertThat(incidentRepository.findAllByPayment_IdOrderByReportedAtAsc(canceled)).hasSize(2);
+        assertThat(status(order)).isEqualTo(OrderStatusEnum.CLOSED);
+        assertMoney(payments.summary(order.getId(), s.owner, null).paidAmount(), "27.50");
+        // WAITER não registra retorno nenhum.
+        assertThatThrownBy(() -> payments.reportDevice(order.getId(), canceled, report(canceled, "NSU-W", null),
+                s.waiter, null)).isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test
+    void divergentNsuIsRecordedKeepsTheReservationAndSameReportStaysIdempotent() {
+        Shop s = shop();
+        OrderModel order = s.open();
+        UUID id = payments.startTap(order.getId(), debit(new BigDecimal("10.00"), null), s.owner, null).paymentId();
+        payments.reportDevice(order.getId(), id, fullReport(id, "NSU-1", "27.346.981/0001-44"), s.owner, null);
+
+        // Mesmo retorno: idempotente, sem incidente.
+        var same = payments.reportDevice(order.getId(), id, fullReport(id, "NSU-1", "27.346.981/0001-44"), s.owner, null);
+        assertMoney(same.pendingAmount(), "10.00");
+
+        // NSU diferente: divergente, registrado uma vez, pagamento e reserva intactos.
+        for (int i = 0; i < 2; i++) {
+            assertApiCode(() -> payments.reportDevice(order.getId(), id, fullReport(id, "NSU-2", "11.111.111/0001-11"),
+                    s.owner, null), OrderPaymentService.CODE_TAP_DEVICE_REPORT_DIVERGENT);
+        }
+        var stored = paymentRepository.findById(id).orElseThrow();
+        assertThat(stored.getStatus()).isEqualTo(PaymentStatusEnum.DEVICE_REPORTED);
+        assertThat(stored.getTransactionNsu()).isEqualTo("NSU-1");
+        assertThat(cipher.decrypt(stored.getMerchantDocument(), s.establishment.getId())).isEqualTo("27.346.981/0001-44");
+        var summary = payments.summary(order.getId(), s.owner, null);
+        assertMoney(summary.pendingAmount(), "10.00");
+        assertMoney(summary.paidAmount(), "0.00");
+        assertMoney(summary.availableToPay(), "17.50");
+        assertThat(incidentRepository.findAllByPayment_IdOrderByReportedAtAsc(id)).singleElement().satisfies(i -> {
+            assertThat(i.getKind()).isEqualTo(TapDeviceIncidentKindEnum.DIVERGENT);
+            assertThat(i.getPaymentStatus()).isEqualTo(PaymentStatusEnum.DEVICE_REPORTED);
+            assertThat(i.getTransactionNsu()).isEqualTo("NSU-2");
+        });
+
+        // Depois da confirmação: o mesmo retorno segue idempotente; outro NSU é divergência.
+        payments.confirm(order.getId(), id, s.owner, null);
+        assertMoney(payments.reportDevice(order.getId(), id, fullReport(id, "NSU-1", "27.346.981/0001-44"),
+                s.owner, null).paidAmount(), "10.00");
+        assertApiCode(() -> payments.reportDevice(order.getId(), id, report(id, "NSU-3", null), s.owner, null),
+                OrderPaymentService.CODE_TAP_DEVICE_REPORT_DIVERGENT);
+        assertThat(incidentRepository.findAllByPayment_IdOrderByReportedAtAsc(id))
+                .extracting(i -> i.getPaymentStatus())
+                .containsExactly(PaymentStatusEnum.DEVICE_REPORTED, PaymentStatusEnum.CONFIRMED);
+        assertThat(paymentRepository.findById(id).orElseThrow().getTransactionNsu()).isEqualTo("NSU-1");
+        assertMoney(payments.summary(order.getId(), s.owner, null).paidAmount(), "10.00");
+        assertThat(auditRepository.findAllByOrder_IdOrderByOccurredAtAsc(order.getId()))
+                .filteredOn(e -> e.getAction() == OrderAuditActionEnum.TAP_DEVICE_REPORT_DIVERGENT).hasSize(2);
+
+        // A divergência continua valendo quando o order_id não bate (recusa de antes, sem incidente).
+        assertApiCode(() -> payments.reportDevice(order.getId(), id,
+                new TapDeviceReportRequest("outro", "NSU-4", null), s.owner, null),
+                OrderPaymentService.CODE_TAP_ORDER_ID_MISMATCH);
+        assertThat(incidentRepository.findAllByPayment_IdOrderByReportedAtAsc(id)).hasSize(2);
+    }
+
+    @Test
+    void merchantDocumentIsMaskedInEveryResponseAndEncryptedInTheIncidents() {
+        Shop s = shop();
+        OrderModel order = s.open();
+        UUID id = payments.startTap(order.getId(), debit(new BigDecimal("10.00"), null), s.owner, null).paymentId();
+        payments.reportDevice(order.getId(), id, fullReport(id, "NSU-1", "27.346.981/0001-44"), s.owner, null);
+        assertApiCode(() -> payments.reportDevice(order.getId(), id, fullReport(id, "NSU-2", "12.345.678/0001-99"),
+                s.owner, null), OrderPaymentService.CODE_TAP_DEVICE_REPORT_DIVERGENT);
+
+        var detail = payments.detail(order.getId(), id, s.owner, null);
+        var summary = payments.summary(order.getId(), s.owner, null);
+        var confirmed = payments.confirm(order.getId(), id, s.owner, null);
+        assertThat(detail.merchantDocumentMasked()).isEqualTo("**********0144");
+        assertThat(detail.deviceIncidents()).singleElement()
+                .satisfies(i -> assertThat(i.merchantDocumentMasked()).isEqualTo("**********0199"));
+        for (Object response : List.of(detail, summary, confirmed)) {
+            assertThat(response.toString())
+                    .doesNotContain("27346981000144").doesNotContain("27.346.981/0001-44")
+                    .doesNotContain("12345678000199").doesNotContain("12.345.678/0001-99")
+                    .doesNotContain("enc:");
+        }
+
+        // No banco, o documento do incidente só criptografado; texto puro é recusado (CHECK V10).
+        UUID incidentId = incidentRepository.findAllByPayment_IdOrderByReportedAtAsc(id).getFirst().getId();
+        assertThat(jdbc.queryForObject("select merchant_document from order_payment_device_incidents where id = ?",
+                String.class, incidentId)).startsWith("enc:v1:").doesNotContain("12345678000199");
+        assertThatThrownBy(() -> jdbc.update(
+                "update order_payment_device_incidents set merchant_document = '12345678000199' where id = ?",
+                incidentId)).isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test
+    void tapStartReplayReturnsTheOriginalOnlyWithTheSameParameters() {
+        Shop s = shop();
+        OrderModel order = s.open();
+        UUID debitKey = UUID.randomUUID();
+        UUID creditKey = UUID.randomUUID();
+
+        var first = payments.startTap(order.getId(), debit(new BigDecimal("10.00"), debitKey), s.owner, null);
+        // Mesmos parâmetros (inclusive 10 = 10.00, e sem valor = o já reservado): a original.
+        for (TapStartRequest same : List.of(debit(new BigDecimal("10"), debitKey), debit(null, debitKey))) {
+            var replay = payments.startTap(order.getId(), same, s.owner, null);
+            assertThat(replay.created()).isFalse();
+            assertThat(replay.paymentId()).isEqualTo(first.paymentId());
+            assertMoney(replay.amount(), "10.00");
+        }
+        // Outro valor ou outra modalidade: conflito.
+        assertApiCode(() -> payments.startTap(order.getId(), debit(new BigDecimal("9.00"), debitKey), s.owner, null),
+                OrderPaymentService.CODE_IDEMPOTENCY_KEY_REUSED);
+        assertApiCode(() -> payments.startTap(order.getId(),
+                        new TapStartRequest(new BigDecimal("10.00"), TapPaymentMethodEnum.CREDIT, 1, debitKey), s.owner, null),
+                OrderPaymentService.CODE_IDEMPOTENCY_KEY_REUSED);
+
+        var credit = payments.startTap(order.getId(),
+                new TapStartRequest(new BigDecimal("6.00"), TapPaymentMethodEnum.CREDIT, 2, creditKey), s.owner, null);
+        assertThat(payments.startTap(order.getId(),
+                new TapStartRequest(new BigDecimal("6.00"), TapPaymentMethodEnum.CREDIT, 2, creditKey), s.owner, null)
+                .paymentId()).isEqualTo(credit.paymentId());
+        // Outras parcelas: conflito.
+        assertApiCode(() -> payments.startTap(order.getId(),
+                        new TapStartRequest(new BigDecimal("6.00"), TapPaymentMethodEnum.CREDIT, 3, creditKey), s.owner, null),
+                OrderPaymentService.CODE_IDEMPOTENCY_KEY_REUSED);
+
+        // Só duas tentativas; reserva de 16,00.
+        assertThat(paymentRepository.findAllByOrder_IdOrderByCreatedAtAsc(order.getId())).hasSize(2);
+        assertMoney(payments.summary(order.getId(), s.owner, null).pendingAmount(), "16.00");
+
+        // Sem clientRequestId: como antes, cada chamada é uma tentativa nova.
+        payments.startTap(order.getId(), debit(new BigDecimal("2.00"), null), s.owner, null);
+        payments.startTap(order.getId(), debit(new BigDecimal("2.00"), null), s.owner, null);
+        assertThat(paymentRepository.findAllByOrder_IdOrderByCreatedAtAsc(order.getId())).hasSize(4);
+    }
+
+    @Test
+    void noServicePathCreatesADeviceReportWithoutAStart() {
+        // A rota antiga foi removida junto com o método de serviço: o único caminho
+        // até DEVICE_REPORTED é start → device-report, sempre sobre uma tentativa existente.
+        assertThat(java.util.Arrays.stream(OrderPaymentService.class.getMethods()).map(java.lang.reflect.Method::getName))
+                .doesNotContain("reportTap");
+
+        Shop s = shop();
+        OrderModel order = s.open();
+        UUID unknown = UUID.randomUUID();
+        assertThatThrownBy(() -> payments.reportDevice(order.getId(), unknown, report(unknown, "NSU-1", null),
+                s.owner, null)).isInstanceOf(EntityNotFoundException.class);
+        assertThat(paymentRepository.findAllByOrder_IdOrderByCreatedAtAsc(order.getId())).isEmpty();
+    }
+
     // ---------- helpers ----------
+
+    private static TapDeviceReportRequest fullReport(UUID paymentId, String nsu, String document) {
+        return new TapDeviceReportRequest(paymentId.toString(), nsu, "AUT-X", "visa", "user-1", "access-1",
+                "handle_1", document, null);
+    }
 
     private void insertPayment(UUID orderId, UUID establishmentId, UUID createdBy, String method, String provider,
                                String status, String amount, String received, String change) {
@@ -1064,8 +1337,11 @@ class OrderPaymentsTest {
         return new TapDeviceReportRequest(paymentId.toString(), nsu, aut);
     }
 
-    private static TapPaymentRequest tap(String amount, UUID requestId) {
-        return new TapPaymentRequest(new BigDecimal(amount), null, null, requestId);
+    /** Fluxo completo até DEVICE_REPORTED: start (débito) + retorno do app. */
+    private OrderFinancialSummaryResponse reportedTap(OrderModel order, String amount, String nsu, String aut,
+                                                      String owner) {
+        UUID id = payments.startTap(order.getId(), debit(new BigDecimal(amount), null), owner, null).paymentId();
+        return payments.reportDevice(order.getId(), id, report(id, nsu, aut), owner, null);
     }
 
     private UUID paymentOf(OrderModel order, PaymentMethodEnum method) {

@@ -7,6 +7,7 @@ import com.lucasmaciel404.pdv_api.dto.enums.model.TapPaymentMethodEnum;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 public record OrderPaymentResponse(
@@ -32,13 +33,16 @@ public record OrderPaymentResponse(
         String deviceUserId,
         String deviceAccessId,
         String merchantHandle,
-        String merchantDocument,
+        // Documento devolvido pelo app: sempre mascarado (só os 4 últimos dígitos).
+        String merchantDocumentMasked,
         String deviceWarning,
         // Conta enviada ao app no início (snapshot V8) e conferência com o retorno.
         // handleMatches/documentMatches: null quando falta um dos lados; nunca aprovam nada.
         String sentHandle,
         String sentDocNumberMasked,
         Boolean handleMatches,
-        Boolean documentMatches
+        Boolean documentMatches,
+        // Retornos tardios ou divergentes (V10), em ordem de chegada; nunca alteram o pagamento.
+        List<TapDeviceIncidentResponse> deviceIncidents
 ) {
 }

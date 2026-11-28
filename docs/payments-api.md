@@ -17,7 +17,8 @@ Princípios:
 | Configuração InfinitePay (consultar, criar/atualizar, desativar) | sim | não (403) |
 | Resumo financeiro `GET /order/{id}/payments` | completo | só totais e pagamentos em dinheiro |
 | Pagamento em dinheiro | sim | sim |
-| Todas as etapas do InfiniteTap (iniciar, retorno, confirmar, recusar, cancelar, detalhe, rota antiga) | sim | não (403) |
+| Todas as etapas do InfiniteTap (iniciar, retorno, confirmar, recusar, cancelar, detalhe) | sim | não (403) |
+| Rota antiga `POST …/payments/infinitepay-tap` | 410 | 410 |
 | Dispensar/restaurar taxa de serviço | sim | não (403) |
 | Remover item de comanda aberta | sim | sim |
 
@@ -87,7 +88,16 @@ POST /order/{orderId}/payments/cash
 
 ## InfiniteTap
 
-Estados: `PENDING` → `DEVICE_REPORTED` → `CONFIRMED` | `REJECTED` | `CANCELED`.
+Fluxo único: início → retorno do dispositivo → conciliação. Não há outro caminho até `DEVICE_REPORTED`.
+
+| De | Para | Quem/rota |
+|---|---|---|
+| — | `PENDING` | OWNER, `start` |
+| `PENDING` | `DEVICE_REPORTED` | OWNER, `device-report` |
+| `PENDING` | `CANCELED` | OWNER, `cancel` |
+| `PENDING` ou `DEVICE_REPORTED` | `REJECTED` | OWNER, `reject` |
+| `DEVICE_REPORTED` | `CONFIRMED` | OWNER, `confirm` |
+
 `PENDING` e `DEVICE_REPORTED` reservam saldo; `REJECTED` e `CANCELED` liberam.
 
 ### 1. Iniciar (OWNER)
@@ -107,7 +117,11 @@ POST /order/{orderId}/payments/infinitepay-tap/start
 | Criptografia de documentos configurada no servidor | 503 `DOCUMENT_ENCRYPTION_UNAVAILABLE` |
 | Valor ≤ disponível | 409 `PAYMENT_EXCEEDS_BALANCE` / `NOTHING_TO_PAY` |
 
-Nenhuma regra violada cria pagamento, reserva ou evento de auditoria. Resposta 201 (200 em repetição):
+Nenhuma regra violada cria pagamento, reserva ou evento de auditoria.
+
+Idempotência por `clientRequestId` (opcional): a mesma chave com a mesma modalidade, as mesmas parcelas e o mesmo valor devolve a tentativa original (200, `created: false`); sem `amount`, vale o valor já reservado. Com valor, modalidade ou parcelas diferentes: 409 `IDEMPOTENCY_KEY_REUSED`, sem nova tentativa. Sem `clientRequestId`, cada chamada cria uma tentativa.
+
+`docNumber` vem completo (só dígitos) porque é o `doc_number` do Deep Link; é a única resposta com o documento completo. Resposta 201 (200 em repetição):
 
 ```json
 {
@@ -148,25 +162,28 @@ POST /order/{orderId}/payments/{paymentId}/device-report
 
 - `orderId` deve ser exatamente a `reference`. Ausente ou divergente: 422 `TAP_ORDER_ID_MISMATCH`, auditado, e o pagamento continua `PENDING` com a reserva mantida.
 - Resultado: `DEVICE_REPORTED`. **Não confirma**, com ou sem `warning`.
-- Retorno idêntico repetido (mesmo `orderId` e NSU): 200, sem novo registro. Outro NSU: 409 `PAYMENT_NOT_STARTED`.
+- Retorno idêntico repetido (mesmo `orderId` e NSU) em `DEVICE_REPORTED` ou `CONFIRMED`: 200, sem novo registro.
+- **Divergente** (NSU diferente do registrado, em `DEVICE_REPORTED` ou `CONFIRMED`): 409 `TAP_DEVICE_REPORT_DIVERGENT`.
+- **Tardio** (depois de `CANCELED` ou `REJECTED`, inclusive com a comanda já fechada): 409 `TAP_DEVICE_REPORT_LATE`.
+- Divergente e tardio são registrados como incidente (`order_payment_device_incidents`, documento criptografado) com evento de auditoria próprio (`TAP_DEVICE_REPORT_DIVERGENT` / `TAP_DEVICE_REPORT_LATE`). O pagamento, a reserva e o saldo **não mudam**, e nada é confirmado nem liberado. O mesmo retorno repetido não gera um segundo incidente. O OWNER vê os incidentes em `deviceIncidents` no detail do pagamento.
 
 ### 4. Conciliação (OWNER)
 
 | Rota | Efeito |
 |---|---|
-| `GET /order/{id}/payments/{paymentId}` | Detalhe: NSU, autorização, metadados devolvidos, conta enviada (`sentHandle`, `sentDocNumberMasked`) e `handleMatches` / `documentMatches` |
-| `POST …/{paymentId}/confirm` | `CONFIRMED`: quita o valor |
+| `GET /order/{id}/payments/{paymentId}` | Detalhe: NSU, autorização, metadados devolvidos (`merchantDocumentMasked`), conta enviada (`sentHandle`, `sentDocNumberMasked`), `handleMatches` / `documentMatches` e `deviceIncidents` |
+| `POST …/{paymentId}/confirm` | Só de `DEVICE_REPORTED`. `CONFIRMED`: quita o valor. Ainda `PENDING`: 409 `TAP_DEVICE_REPORT_REQUIRED` |
 | `POST …/{paymentId}/reject` `{ "reason" }` | `REJECTED`: o valor não entrou; libera a reserva |
-| `POST …/{paymentId}/cancel` `{ "reason" }` | `CANCELED`: desistência; libera a reserva |
+| `POST …/{paymentId}/cancel` `{ "reason" }` | Só de `PENDING`. `CANCELED`: desistência; libera a reserva. Depois do retorno do app: 409 `TAP_CANCEL_NOT_ALLOWED` (confirme ou recuse) |
 
-`handleMatches` e `documentMatches` comparam a conta enviada com a devolvida pelo app (`null` quando falta um dos lados). Eles são apenas informativos: nada é aprovado automaticamente. Antes de confirmar, o OWNER confere o NSU no extrato do InfinitePay.
+`handleMatches` e `documentMatches` comparam a conta enviada com a devolvida pelo app (`null` quando falta um dos lados). Eles são apenas informativos: nada é aprovado automaticamente. Antes de confirmar, o OWNER confere o NSU no extrato do InfinitePay. Documentos devolvidos pelo app aparecem sempre mascarados (4 últimos dígitos) em todas as respostas.
 
 Erros: 409 `PAYMENT_NOT_PENDING`, `ORDER_NOT_OPEN`; 404 pagamento ou comanda de outro estabelecimento.
 
 ### Rota antiga
 
-`POST /order/{orderId}/payments/infinitepay-tap` (OWNER) registra `DEVICE_REPORTED` direto, sem início prévio e, portanto, sem conferência de `order_id` nem snapshot obrigatório da conta. Mantida por compatibilidade.
+`POST /order/{orderId}/payments/infinitepay-tap` foi **removida**: responde sempre 410 `TAP_LEGACY_ROUTE_REMOVED`, sem ler o corpo nem registrar nada. Ela criava `DEVICE_REPORTED` sem início prévio, contornando o fluxo. Não tinha consumidores (o Mobile não a usa). Pagamentos antigos que ela gravou em `DEVICE_REPORTED` continuam conciliáveis.
 
 ## Auditoria
 
-`order_audit_events` registra a remoção de item (snapshot do produto, quantidade, valores e motivo `?reason=`), a dispensa e a restauração da taxa, e cada etapa do Tap, inclusive os retornos recusados. Não há registros retroativos.
+`order_audit_events` registra a remoção de item (snapshot do produto, quantidade, valores e motivo `?reason=`), a dispensa e a restauração da taxa, e cada etapa do Tap, inclusive os retornos recusados, tardios e divergentes. Não há registros retroativos.

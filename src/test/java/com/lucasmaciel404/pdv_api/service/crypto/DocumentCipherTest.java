@@ -107,13 +107,20 @@ class DocumentCipherTest {
 
         var configs = mock(EstablishmentInfinitePayConfigRepository.class);
         var payments = mock(OrderPaymentRepository.class);
+        var incidents = mock(com.lucasmaciel404.pdv_api.repository.OrderPaymentDeviceIncidentRepository.class);
+        var incident = new com.lucasmaciel404.pdv_api.model.OrderPaymentDeviceIncidentModel();
+        incident.setEstablishment(establishment);
+        incident.setMerchantDocument(v1.encrypt("11.111.111/0001-11", EST_A));
+        when(incidents.findAll()).thenReturn(List.of(incident));
         when(configs.findAll()).thenReturn(List.of(legacyConfig));
         when(payments.findAll()).thenReturn(List.of(payment, cash));
 
         DocumentCipher rotated = new DocumentCipher("v1:" + KEY_V1 + ",v2:" + KEY_V2, "v2");
-        var maintenance = new DocumentEncryptionMaintenance(rotated, configs, payments);
+        var maintenance = new DocumentEncryptionMaintenance(rotated, configs, payments, incidents);
 
-        assertThat(maintenance.reencryptAll()).isEqualTo(3);
+        assertThat(maintenance.reencryptAll()).isEqualTo(4);
+        assertThat(incident.getMerchantDocument()).startsWith("enc:v2:");
+        assertThat(rotated.decrypt(incident.getMerchantDocument(), EST_A)).isEqualTo("11.111.111/0001-11");
         assertThat(legacyConfig.getDocNumber()).startsWith("enc:v2:");
         assertThat(payment.getSentDocNumber()).startsWith("enc:v2:");
         assertThat(payment.getMerchantDocument()).startsWith("enc:v2:");
@@ -123,7 +130,7 @@ class DocumentCipherTest {
 
         assertThat(maintenance.reencryptAll()).isZero();
 
-        var withoutKey = new DocumentEncryptionMaintenance(new DocumentCipher("", ""), configs, payments);
+        var withoutKey = new DocumentEncryptionMaintenance(new DocumentCipher("", ""), configs, payments, incidents);
         assertThatThrownBy(withoutKey::reencryptAll).isInstanceOf(IllegalStateException.class);
     }
 
