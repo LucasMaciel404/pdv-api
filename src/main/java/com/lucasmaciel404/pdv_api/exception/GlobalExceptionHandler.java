@@ -92,7 +92,19 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             DataIntegrityViolationException ex,
             HttpServletRequest request
     ) {
-        LOGGER.warn("Violação de integridade em {}: {}", request.getRequestURI(), ex.getMostSpecificCause().getMessage());
+        String cause = String.valueOf(ex.getMostSpecificCause().getMessage());
+        LOGGER.warn("Violação de integridade em {}: {}", request.getRequestURI(), cause);
+
+        // Índices da V2: a mesma regra que o serviço já verifica com lock.
+        if (cause.contains("ux_orders_open_table")) {
+            return build(HttpStatus.CONFLICT, "TABLE_OCCUPIED",
+                    "Table is already linked to another card.", request.getRequestURI());
+        }
+        if (cause.contains("ux_orders_open_card")) {
+            return build(HttpStatus.CONFLICT, "CARD_IN_USE",
+                    "Card is already linked to another table.", request.getRequestURI());
+        }
+
         return build(
                 HttpStatus.CONFLICT,
                 ErrorCodes.CONFLICT,

@@ -1,10 +1,11 @@
 package com.lucasmaciel404.pdv_api.controller;
 
 import com.lucasmaciel404.pdv_api.dto.mapper.TableMapper;
-import com.lucasmaciel404.pdv_api.dto.request.AttachCardRequest;
 import com.lucasmaciel404.pdv_api.dto.request.CreateTableRequest;
 import com.lucasmaciel404.pdv_api.dto.request.UpdateTableRequest;
 import com.lucasmaciel404.pdv_api.dto.response.TableResponse;
+import com.lucasmaciel404.pdv_api.exception.ApiException;
+import com.lucasmaciel404.pdv_api.model.OrderModel;
 import com.lucasmaciel404.pdv_api.model.TableModel;
 import com.lucasmaciel404.pdv_api.service.TableService;
 import jakarta.validation.Valid;
@@ -15,12 +16,15 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @RestController
 @RequestMapping("/tables")
 @RequiredArgsConstructor
 public class TableController {
+
+    static final String CODE_TABLE_CARD_LINK_REMOVED = "TABLE_CARD_LINK_REMOVED";
 
     private final TableService tableService;
     private final TableMapper tableMapper;
@@ -35,7 +39,7 @@ public class TableController {
                 authentication.getName()
         );
 
-        return ResponseEntity.ok(tableMapper.toResponse(table));
+        return ResponseEntity.ok(toResponse(table));
     }
 
     @GetMapping("/card/{cardId}")
@@ -48,7 +52,7 @@ public class TableController {
                 authentication.getName()
         );
 
-        return ResponseEntity.ok(tableMapper.toResponse(table));
+        return ResponseEntity.ok(toResponse(table));
     }
 
     @GetMapping("/establishment/{establishmentId}")
@@ -56,13 +60,15 @@ public class TableController {
             @PathVariable UUID establishmentId,
             Authentication authentication
     ) {
-        List<TableResponse> response = tableService
-                .findByEstablishmentId(
-                        establishmentId,
-                        authentication.getName()
-                )
-                .stream()
-                .map(tableMapper::toResponse)
+        List<TableModel> tables = tableService.findByEstablishmentId(
+                establishmentId,
+                authentication.getName()
+        );
+
+        Map<UUID, OrderModel> openOrders = tableService.openOrdersByTable(tables);
+
+        List<TableResponse> response = tables.stream()
+                .map(table -> tableMapper.toResponse(table, openOrders.get(table.getId())))
                 .toList();
 
         return ResponseEntity.ok(response);
@@ -81,7 +87,7 @@ public class TableController {
 
         return ResponseEntity
                 .status(HttpStatus.CREATED)
-                .body(tableMapper.toResponse(table));
+                .body(toResponse(table));
     }
 
     @PutMapping("/{id}")
@@ -96,22 +102,22 @@ public class TableController {
                 authentication.getName()
         );
 
-        return ResponseEntity.ok(tableMapper.toResponse(table));
+        return ResponseEntity.ok(toResponse(table));
     }
 
+    /**
+     * Removido na V2: o cartão representa a comanda e é associado ao pedido
+     * quando a comanda é aberta (POST /order/items ou POST /order/by-card).
+     * Um vínculo fixo entre cartão e mesa não existe mais. A rota responde
+     * 410 para que um cliente antigo receba uma mensagem clara.
+     */
     @PatchMapping("/{id}/card")
-    public ResponseEntity<TableResponse> attachCard(
-            @PathVariable UUID id,
-            @Valid @RequestBody AttachCardRequest request,
-            Authentication authentication
-    ) {
-        TableModel table = tableService.attachCard(
-                id,
-                request.cardId(),
-                authentication.getName()
+    public ResponseEntity<TableResponse> attachCard(@PathVariable UUID id) {
+        throw new ApiException(
+                HttpStatus.GONE,
+                CODE_TABLE_CARD_LINK_REMOVED,
+                "O cartão não é mais vinculado à mesa: ele é associado à comanda ao abrir o pedido."
         );
-
-        return ResponseEntity.ok(tableMapper.toResponse(table));
     }
 
     @DeleteMapping("/{id}")
@@ -122,5 +128,12 @@ public class TableController {
         tableService.delete(id, authentication.getName());
 
         return ResponseEntity.noContent().build();
+    }
+
+    private TableResponse toResponse(TableModel table) {
+        return tableMapper.toResponse(
+                table,
+                tableService.openOrdersByTable(List.of(table)).get(table.getId())
+        );
     }
 }

@@ -3,8 +3,9 @@ package com.lucasmaciel404.pdv_api.service;
 import com.lucasmaciel404.pdv_api.dto.enums.model.OrderStatusEnum;
 import com.lucasmaciel404.pdv_api.dto.enums.model.TableStatusEnum;
 import com.lucasmaciel404.pdv_api.dto.enums.model.UserRoleEnum;
-import com.lucasmaciel404.pdv_api.model.CardModel;
+import com.lucasmaciel404.pdv_api.exception.ApiException;
 import com.lucasmaciel404.pdv_api.model.Establishment;
+import com.lucasmaciel404.pdv_api.model.OrderModel;
 import com.lucasmaciel404.pdv_api.model.TableModel;
 import com.lucasmaciel404.pdv_api.model.UserEstablishment;
 import com.lucasmaciel404.pdv_api.model.UserModel;
@@ -19,7 +20,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @Service
@@ -210,48 +214,24 @@ public class TableService {
         return tableRepository.save(table);
     }
 
-    @Transactional
-    public TableModel attachCard(
-            UUID tableId,
-            UUID cardId,
-            String email
-    ) {
-        TableModel table = getTableForUser(tableId, email);
-        UUID establishmentId = table.getEstablishment().getId();
-
-        requireOwner(email, establishmentId);
-
-        CardModel card = cardRepository
-                .findByIdAndEstablishmentId(cardId, establishmentId)
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND,
-                        "Cartão não encontrado neste estabelecimento"
-                ));
-
-        if (!Boolean.TRUE.equals(card.getActive())) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT,
-                    "Não é possível associar um cartão inativo"
-            );
-        }
-
-        if (tableRepository.existsByCard_IdAndIdNot(cardId, tableId)) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT,
-                    "Este cartão já está associado a outra mesa"
-            );
-        }
-
-        table.setCard(card);
-        return tableRepository.save(table);
-    }
-
+    /**
+     * Desativa a mesa. Uma mesa com comanda aberta continua ocupada e não
+     * pode ser desativada até a comanda ser encerrada.
+     */
     @Transactional
     public void delete(UUID tableId, String email) {
         TableModel table = getTableForUser(tableId, email);
         UUID establishmentId = table.getEstablishment().getId();
 
         requireOwner(email, establishmentId);
+
+        if (orderRepository.existsByTable_IdAndStatus(tableId, OrderStatusEnum.OPEN)) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    OrderService.CODE_TABLE_OCCUPIED,
+                    "Mesa com comanda aberta não pode ser desativada"
+            );
+        }
 
         table.setActive(false);
 
@@ -263,9 +243,12 @@ public class TableService {
         return getTableForUser(tableId, email);
     }
 
+    /** Mesa onde o cartão está em uso, isto é, a mesa da comanda aberta dele. */
     @Transactional
     public TableModel findByCardId(UUID cardId, String email) {
-        TableModel table = tableRepository.findByCard_Id(cardId)
+        TableModel table = orderRepository
+                .findFirstByCard_IdAndStatus(cardId, OrderStatusEnum.OPEN)
+                .map(OrderModel::getTable)
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND,
                         "Mesa não encontrada para este cartão"
@@ -277,6 +260,21 @@ public class TableService {
         );
 
         return table;
+    }
+
+    /** Comanda aberta de cada mesa informada (mesas livres não aparecem). */
+    @Transactional
+    public Map<UUID, OrderModel> openOrdersByTable(Collection<TableModel> tables) {
+        if (tables.isEmpty()) {
+            return Map.of();
+        }
+
+        List<UUID> ids = tables.stream().map(TableModel::getId).toList();
+
+        Map<UUID, OrderModel> result = new HashMap<>();
+        orderRepository.findByTable_IdInAndStatus(ids, OrderStatusEnum.OPEN)
+                .forEach(order -> result.put(order.getTable().getId(), order));
+        return result;
     }
 
     @Transactional

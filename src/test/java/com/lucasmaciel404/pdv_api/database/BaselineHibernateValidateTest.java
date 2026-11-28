@@ -15,7 +15,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Sobe a aplicação inteira com o schema criado SOMENTE pela V1__baseline e
+ * Sobe a aplicação inteira com o schema criado SOMENTE pelas migrações e
  * com {@code ddl-auto=validate}: o Hibernate não cria nem altera nada, apenas
  * confere que todas as entidades são compatíveis com a baseline. Se alguma
  * tabela, coluna ou tipo divergir, o contexto não sobe e o teste falha.
@@ -62,7 +62,7 @@ class BaselineHibernateValidateTest {
     }
 
     @Test
-    void flywayAppliedOnlyTheBaselineFromTheProductionLocation() {
+    void flywayAppliedEveryMigrationFromTheProductionLocation() {
         assertThat(flyway.getConfiguration().getLocations())
                 .extracting(Object::toString)
                 .containsExactly("classpath:db/migration");
@@ -70,7 +70,7 @@ class BaselineHibernateValidateTest {
 
         assertThat(flyway.info().applied())
                 .extracting(MigrationInfo::getScript)
-                .containsExactly("V1__baseline.sql");
+                .containsExactly("V1__baseline.sql", "V2__order_card_integrity.sql");
         assertThat(flyway.info().pending()).isEmpty();
     }
 }

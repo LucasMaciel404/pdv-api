@@ -103,7 +103,8 @@ class MultiEstablishmentContextTest {
         ProductService productService = new ProductService(
                 productRepository, establishmentRepository, accessService, resolver);
         CardService cardService = new CardService(
-                cardRepository, establishmentRepository, accessService, resolver);
+                cardRepository, establishmentRepository, accessService, resolver,
+                mock(com.lucasmaciel404.pdv_api.repository.OrderRepository.class));
         EstablishmentService establishmentService = new EstablishmentService(
                 establishmentRepository,
                 userEstablishmentRepository,

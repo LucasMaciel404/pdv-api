@@ -32,10 +32,14 @@ public class TableModel {
     @Column(nullable = false)
     private Integer number;
 
-    @OneToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "card_id")
-    private CardModel card;
+    // A coluna tables.card_id continua no banco (V2), mas não é mais mapeada:
+    // o cartão pertence ao pedido. A ocupação da mesa é derivada dos pedidos
+    // OPEN.
 
+    /**
+     * Coluna legada. A ocupação real vem dos pedidos OPEN; a resposta da API
+     * calcula o status a partir deles (veja TableMapper).
+     */
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private TableStatusEnum status;

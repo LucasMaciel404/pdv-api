@@ -1,12 +1,15 @@
 package com.lucasmaciel404.pdv_api.service;
 
+import com.lucasmaciel404.pdv_api.dto.enums.model.OrderStatusEnum;
 import com.lucasmaciel404.pdv_api.dto.enums.model.UserRoleEnum;
 import com.lucasmaciel404.pdv_api.dto.request.CardRequest;
+import com.lucasmaciel404.pdv_api.exception.ApiException;
 import com.lucasmaciel404.pdv_api.model.CardModel;
 import com.lucasmaciel404.pdv_api.model.Establishment;
 import com.lucasmaciel404.pdv_api.model.UserEstablishment;
 import com.lucasmaciel404.pdv_api.repository.CardRepository;
 import com.lucasmaciel404.pdv_api.repository.EstablishmentRepository;
+import com.lucasmaciel404.pdv_api.repository.OrderRepository;
 import com.lucasmaciel404.pdv_api.security.AccessService;
 import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
 import lombok.RequiredArgsConstructor;
@@ -27,6 +30,7 @@ public class CardService {
     private final EstablishmentRepository establishmentRepository;
     private final AccessService accessService;
     private final EstablishmentContextResolver contextResolver;
+    private final OrderRepository orderRepository;
 
     /** Exige que o vínculo informado seja de OWNER, com a mensagem da operação. */
     private static UserEstablishment requireOwnerRole(
@@ -100,6 +104,15 @@ public class CardService {
         if (Boolean.FALSE.equals(card.getActive())) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT, "Este cartão já está desativado"
+            );
+        }
+
+        // O cartão continua em uso enquanto a comanda dele estiver aberta.
+        if (orderRepository.existsByCard_IdAndStatus(card.getId(), OrderStatusEnum.OPEN)) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    OrderService.CODE_CARD_IN_USE,
+                    "Cartão em uso em uma comanda aberta não pode ser desativado"
             );
         }
 

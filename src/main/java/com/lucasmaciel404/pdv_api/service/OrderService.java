@@ -2,7 +2,6 @@ package com.lucasmaciel404.pdv_api.service;
 
 import com.lucasmaciel404.pdv_api.dto.PedidoDTO;
 import com.lucasmaciel404.pdv_api.dto.enums.model.OrderStatusEnum;
-import com.lucasmaciel404.pdv_api.dto.enums.model.TableStatusEnum;
 import com.lucasmaciel404.pdv_api.dto.enums.model.UserRoleEnum;
 import com.lucasmaciel404.pdv_api.dto.mapper.OrderItemMapper;
 import com.lucasmaciel404.pdv_api.dto.mapper.OrderMapper;
@@ -52,6 +51,12 @@ public class OrderService {
     public static final String CODE_CARD_INACTIVE = "CARD_INACTIVE";
     public static final String CODE_TABLE_INACTIVE = "TABLE_INACTIVE";
     public static final String CODE_PRODUCT_INACTIVE = "PRODUCT_INACTIVE";
+    public static final String CODE_CARD_IN_USE = "CARD_IN_USE";
+    public static final String CODE_TABLE_OCCUPIED = "TABLE_OCCUPIED";
+
+    // Mensagens legadas mantidas para o Mobile, que exibe o campo message.
+    static final String MESSAGE_CARD_IN_USE = "Card is already linked to another table.";
+    static final String MESSAGE_TABLE_OCCUPIED = "Table is already linked to another card.";
 
     // ---------------------------------------------------------------------
     // Acesso e recursos escopados ao estabelecimento selecionado
@@ -75,13 +80,17 @@ public class OrderService {
         return link.getEstablishment().getId();
     }
 
-    private CardModel requireActiveCard(
+    /**
+     * Cartão ativo do estabelecimento, com lock de escrita. Em toda abertura,
+     * a mesa é travada antes do cartão (ordem fixa, sem risco de deadlock).
+     */
+    private CardModel lockActiveCard(
             String cardCode,
             UUID establishmentId,
             String notFoundMessage
     ) {
         CardModel card = cardRepository
-                .findByCardCodeAndEstablishmentId(cardCode, establishmentId)
+                .lockByCardCodeAndEstablishmentId(cardCode, establishmentId)
                 .orElseThrow(() -> new EntityNotFoundException(notFoundMessage));
 
         if (!Boolean.TRUE.equals(card.getActive())) {
@@ -95,13 +104,14 @@ public class OrderService {
         return card;
     }
 
-    private TableModel requireActiveTable(
+    /** Mesa ativa do estabelecimento, com lock de escrita. */
+    private TableModel lockActiveTable(
             UUID tableId,
             UUID establishmentId,
             String notFoundMessage
     ) {
         TableModel table = tableRepository
-                .findByIdAndEstablishmentId(tableId, establishmentId)
+                .lockByIdAndEstablishmentId(tableId, establishmentId)
                 .orElseThrow(() -> new EntityNotFoundException(notFoundMessage));
 
         if (!Boolean.TRUE.equals(table.getActive())) {
@@ -133,6 +143,49 @@ public class OrderService {
         return product;
     }
 
+    /**
+     * Comanda aberta para o par cartão + mesa, com a mesa e o cartão já
+     * travados pela transação atual.
+     *
+     * <ul>
+     *   <li>Cartão com comanda aberta nesta mesa: devolve essa comanda.</li>
+     *   <li>Cartão com comanda aberta em outra mesa: 409 CARD_IN_USE.</li>
+     *   <li>Cartão livre e mesa com outra comanda aberta: 409 TABLE_OCCUPIED.</li>
+     *   <li>Cartão e mesa livres: abre uma nova comanda, se permitido.</li>
+     * </ul>
+     *
+     * Os índices ux_orders_open_card e ux_orders_open_table garantem as
+     * mesmas regras no banco.
+     */
+    private OrderModel resolveOpenOrder(
+            CardModel card,
+            TableModel table,
+            boolean reuseExisting
+    ) {
+        Optional<OrderModel> cardOrder =
+                orderRepository.findFirstByCard_IdAndStatus(card.getId(), OrderStatusEnum.OPEN);
+
+        if (cardOrder.isPresent()) {
+            if (reuseExisting && cardOrder.get().getTable().getId().equals(table.getId())) {
+                return cardOrder.get();
+            }
+
+            throw new ApiException(HttpStatus.CONFLICT, CODE_CARD_IN_USE, MESSAGE_CARD_IN_USE);
+        }
+
+        if (orderRepository.findByTable_IdAndStatus(table.getId(), OrderStatusEnum.OPEN) != null) {
+            throw new ApiException(HttpStatus.CONFLICT, CODE_TABLE_OCCUPIED, MESSAGE_TABLE_OCCUPIED);
+        }
+
+        OrderModel order = new OrderModel();
+        order.setStatus(OrderStatusEnum.OPEN);
+        order.setTable(table);
+        order.setCard(card);
+        order.setEstablishment(table.getEstablishment());
+
+        return orderRepository.save(order);
+    }
+
     // ---------------------------------------------------------------------
     // Operações
     // ---------------------------------------------------------------------
@@ -154,24 +207,17 @@ public class OrderService {
                         new EntityNotFoundException("Card not found")
                 );
 
-        TableModel table = tableRepository.findByCard_Id(card.getId())
-                .filter(t -> t.getEstablishment().getId().equals(establishmentId))
+        // A comanda é encontrada pelo cartão; a mesa vem do próprio pedido.
+        OrderModel order = orderRepository
+                .findFirstByCard_IdAndStatus(card.getId(), OrderStatusEnum.OPEN)
+                .filter(o -> o.getEstablishment().getId().equals(establishmentId))
                 .orElseThrow(() ->
                         new EntityNotFoundException(
                                 "Card not linked to any table."
                         )
                 );
 
-        OrderModel order = orderRepository.findByTable_IdAndStatus(
-                table.getId(),
-                OrderStatusEnum.OPEN
-        );
-
-        if (order == null) {
-            throw new EntityNotFoundException(
-                    "Order not linked to any table."
-            );
-        }
+        TableModel table = order.getTable();
 
         List<OrderItemsModel> items =
                 orderItemsRepository.findAllByOrder_Id(order.getId());
@@ -208,6 +254,11 @@ public class OrderService {
         );
     }
 
+    /**
+     * Abre uma comanda para o cartão na mesa. Recusa se o cartão já estiver
+     * em uma comanda aberta ou se a mesa já tiver uma.
+     */
+    @Transactional
     public CreateOrderResponse createOrderByCardId(
             String cardId,
             UUID tableId,
@@ -216,20 +267,11 @@ public class OrderService {
     ) {
         UUID establishmentId = requireOrderAccess(email, establishmentHeader);
 
-        TableModel table = requireActiveTable(tableId, establishmentId, "Table not found");
+        TableModel table = lockActiveTable(tableId, establishmentId, "Table not found");
 
-        CardModel card = requireActiveCard(cardId, establishmentId, "Card not found");
+        CardModel card = lockActiveCard(cardId, establishmentId, "Card not found");
 
-        table.setCard(card);
-        table.setStatus(TableStatusEnum.OPEN);
-        tableRepository.save(table);
-
-        OrderModel order = new OrderModel();
-        order.setStatus(OrderStatusEnum.OPEN);
-        order.setTable(table);
-        order.setEstablishment(table.getEstablishment());
-
-        OrderModel savedOrder = orderRepository.save(order);
+        OrderModel savedOrder = resolveOpenOrder(card, table, false);
 
         return OrderMapper.toCreateResponse(savedOrder);
     }
@@ -257,50 +299,13 @@ public class OrderService {
             throw new IllegalArgumentException("Order must contain at least one item.");
         }
 
-        CardModel card = requireActiveCard(cardCode, establishmentId, "Card not found.");
+        // Mesa antes do cartão: mesma ordem de lock de createOrderByCardId.
+        TableModel table = lockActiveTable(tableId, establishmentId, "Table not found.");
 
-        TableModel table = requireActiveTable(tableId, establishmentId, "Table not found.");
+        CardModel card = lockActiveCard(cardCode, establishmentId, "Card not found.");
 
-        // Verifica se o cartão já está vinculado a outra mesa
-        Optional<TableModel> linkedTable =
-                tableRepository.findByCard_Id(card.getId());
-
-        if (linkedTable.isPresent()
-                && !linkedTable.get().getId().equals(tableId)) {
-            throw new IllegalStateException(
-                    "Card is already linked to another table."
-            );
-        }
-
-        // Impede substituir um cartão que já pertence à mesa
-        if (table.getCard() != null
-                && !table.getCard().getId().equals(card.getId())) {
-            throw new IllegalStateException(
-                    "Table is already linked to another card."
-            );
-        }
-
-        // Vincula o cartão caso a mesa ainda não tenha um
-        if (table.getCard() == null) {
-            table.setCard(card);
-            table.setStatus(TableStatusEnum.CLOSED);
-            tableRepository.save(table);
-        }
-
-        // Busca o pedido aberto ou cria um novo
-        OrderModel order = orderRepository.findByTable_IdAndStatus(
-                table.getId(),
-                OrderStatusEnum.OPEN
-        );
-
-        if (order == null) {
-            order = new OrderModel();
-            order.setStatus(OrderStatusEnum.OPEN);
-            order.setTable(table);
-            order.setEstablishment(table.getEstablishment());
-
-            order = orderRepository.save(order);
-        }
+        // Usa a comanda aberta deste cartão nesta mesa ou abre uma nova.
+        OrderModel order = resolveOpenOrder(card, table, true);
 
         final OrderModel currentOrder = order;
 
@@ -365,32 +370,29 @@ public class OrderService {
      * Rota legada de fechamento, mantida por compatibilidade com o Mobile.
      *
      * <p><b>Limitação conhecida:</b> este fechamento NÃO confirma pagamento.
-     * Ele só calcula e grava os totais, marca o pedido como CLOSED e libera
-     * mesa e cartão. A separação entre pedido, pagamento e confirmação
-     * financeira fica para a etapa de pagamentos (comportamento definitivo
-     * desta rota pendente de decisão, P6).</p>
+     * Ele só calcula e grava os totais e marca o pedido como CLOSED. A
+     * separação entre pedido, pagamento e confirmação financeira fica para a
+     * etapa de pagamentos (comportamento definitivo desta rota pendente de
+     * decisão, P6).</p>
      *
-     * <p>Aqui só é garantido que o pedido pertence ao estabelecimento
-     * autorizado: um pedido de outro estabelecimento responde como não
-     * encontrado.</p>
+     * <p>Mesa e cartão ficam livres automaticamente: a ocupação é derivada
+     * dos pedidos OPEN. O pedido é travado para que dois fechamentos
+     * simultâneos não passem ambos pela verificação de status.</p>
+     *
+     * <p>Um pedido de outro estabelecimento responde como não encontrado.</p>
      */
     @Transactional
     public void closeByOrderId(UUID orderId, String email, String establishmentHeader) {
         UUID establishmentId = requireOrderAccess(email, establishmentHeader);
 
         OrderModel order = orderRepository
-                .findByIdAndEstablishment_Id(orderId, establishmentId)
+                .lockByIdAndEstablishmentId(orderId, establishmentId)
                 .orElseThrow(() ->
                         new EntityNotFoundException("Order not found: " + orderId));
 
         if (order.getStatus() != OrderStatusEnum.OPEN) {
             throw new IllegalStateException("Order is not open: " + orderId);
         }
-
-        TableModel table = tableRepository.findById(order.getTable().getId())
-                .orElseThrow(() ->
-                        new EntityNotFoundException(
-                                "Table not found: " + order.getTable().getId()));
 
         // Calcula o subtotal usando os preços registrados nos itens.
         BigDecimal subtotal = orderItemsRepository
@@ -431,12 +433,8 @@ public class OrderService {
         order.setClosedAt(LocalDateTime.now());
         order.setStatus(OrderStatusEnum.CLOSED);
 
+        // Com o pedido CLOSED, mesa e cartão deixam de estar ocupados.
         orderRepository.save(order);
-
-        // Libera o cartão NFC e a mesa.
-        table.setCard(null);
-        table.setStatus(TableStatusEnum.OPEN);
-        tableRepository.save(table);
     }
 
 

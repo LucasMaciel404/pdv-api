@@ -1,6 +1,7 @@
 
 package com.lucasmaciel404.pdv_api.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.lucasmaciel404.pdv_api.dto.enums.model.OrderStatusEnum;
 import jakarta.persistence.*;
 import lombok.Getter;
@@ -25,6 +26,17 @@ public class OrderModel {
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "table_id", nullable = false)
     private TableModel table;
+
+    /**
+     * Cartão NFC da comanda (V2). Nulo em pedidos anteriores à V2 que já
+     * estavam encerrados. A FK composta (cartão + estabelecimento) e os
+     * índices de unicidade são gerenciados pela migração, não pelo Hibernate.
+     * Fora do JSON para manter o contrato legado de POST /order/items.
+     */
+    @JsonIgnore
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "card_id", foreignKey = @ForeignKey(ConstraintMode.NO_CONSTRAINT))
+    private CardModel card;
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)

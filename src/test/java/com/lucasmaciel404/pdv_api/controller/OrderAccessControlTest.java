@@ -167,17 +167,18 @@ class OrderAccessControlTest {
         cardAOff = card(establishmentA, "NFC-A-OFF", false);
         cardB = card(establishmentB, "NFC-B", true);
 
-        tableA = table(establishmentA, 1, true, cardA);
-        tableA2 = table(establishmentA, 2, true, null);
-        tableAOff = table(establishmentA, 3, false, null);
-        tableB = table(establishmentB, 1, true, cardB);
+        tableA = table(establishmentA, 1, true);
+        tableA2 = table(establishmentA, 2, true);
+        tableAOff = table(establishmentA, 3, false);
+        tableB = table(establishmentB, 1, true);
 
         productA = product(establishmentA, "Cerveja A", true);
         productAOff = product(establishmentA, "Fora de linha", false);
         productB = product(establishmentB, "Cerveja B", true);
 
-        orderA = order(establishmentA, tableA);
-        orderB = order(establishmentB, tableB);
+        // Comandas abertas: o cartão pertence ao pedido (V2), não à mesa.
+        orderA = order(establishmentA, tableA, cardA);
+        orderB = order(establishmentB, tableB, cardB);
         itemA = item(orderA, productA);
         itemB = item(orderB, productB);
 
@@ -398,8 +399,8 @@ class OrderAccessControlTest {
         verify(orderItemsRepository, never()).delete(any());
         assertThat(orderA.getStatus()).isEqualTo(OrderStatusEnum.OPEN);
         assertThat(orderB.getStatus()).isEqualTo(OrderStatusEnum.OPEN);
-        assertThat(tableA.getCard()).isSameAs(cardA);
-        assertThat(tableB.getCard()).isSameAs(cardB);
+        assertThat(orderA.getCard()).isSameAs(cardA);
+        assertThat(orderB.getCard()).isSameAs(cardB);
     }
 
     private MockHttpServletRequestBuilder addItems(String cardCode, UUID tableId, UUID productId) {
@@ -453,23 +454,21 @@ class OrderAccessControlTest {
         card.setEstablishment(establishment);
         when(cardRepository.findByCardCodeAndEstablishmentId(code, establishment.getId()))
                 .thenReturn(Optional.of(card));
+        when(cardRepository.lockByCardCodeAndEstablishmentId(code, establishment.getId()))
+                .thenReturn(Optional.of(card));
         return card;
     }
 
-    private TableModel table(Establishment establishment, int number, boolean active, CardModel card) {
+    private TableModel table(Establishment establishment, int number, boolean active) {
         TableModel table = new TableModel();
         table.setId(UUID.randomUUID());
         table.setNumber(number);
         table.setActive(active);
-        table.setStatus(card == null ? TableStatusEnum.OPEN : TableStatusEnum.CLOSED);
+        table.setStatus(TableStatusEnum.OPEN);
         table.setEstablishment(establishment);
-        table.setCard(card);
-        when(tableRepository.findByIdAndEstablishmentId(table.getId(), establishment.getId()))
+        when(tableRepository.lockByIdAndEstablishmentId(table.getId(), establishment.getId()))
                 .thenReturn(Optional.of(table));
         when(tableRepository.findById(table.getId())).thenReturn(Optional.of(table));
-        if (card != null) {
-            when(tableRepository.findByCard_Id(card.getId())).thenReturn(Optional.of(table));
-        }
         return table;
     }
 
@@ -485,16 +484,21 @@ class OrderAccessControlTest {
         return product;
     }
 
-    private OrderModel order(Establishment establishment, TableModel table) {
+    private OrderModel order(Establishment establishment, TableModel table, CardModel card) {
         OrderModel order = new OrderModel();
         order.setId(UUID.randomUUID());
         order.setStatus(OrderStatusEnum.OPEN);
         order.setTable(table);
+        order.setCard(card);
         order.setEstablishment(establishment);
         when(orderRepository.findByIdAndEstablishment_Id(order.getId(), establishment.getId()))
                 .thenReturn(Optional.of(order));
+        when(orderRepository.lockByIdAndEstablishmentId(order.getId(), establishment.getId()))
+                .thenReturn(Optional.of(order));
         when(orderRepository.findByTable_IdAndStatus(table.getId(), OrderStatusEnum.OPEN))
                 .thenReturn(order);
+        when(orderRepository.findFirstByCard_IdAndStatus(card.getId(), OrderStatusEnum.OPEN))
+                .thenReturn(Optional.of(order));
         return order;
     }
 

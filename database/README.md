@@ -103,6 +103,22 @@ Procedimento usado (repetir em outro banco local, se necessário):
 Rollback: restaurar `pdv-backup.dump` ou remover a linha de baseline de
 `flyway_schema_history` (a tabela é a única coisa criada pelo passo 4).
 
+## V2: cartão associado ao pedido
+
+- `V2__order_card_integrity.sql` cria `orders.card_id`, migra o cartão da mesa
+  para as comandas OPEN e cria `ux_orders_open_table`, `ux_orders_open_card` e
+  a FK composta `fk_orders_card_same_establishment`. `tables.card_id` fica
+  preservada, sem uso pela aplicação.
+- Antes de aplicar num banco existente: `database/checks/V2-precheck.sql`
+  (somente leitura). Mesas com mais de um pedido OPEN abortam a V2 sem alterar nada.
+- Rollback manual: `database/rollback/V2-rollback.sql` (com backup e aprovação).
+
+> **Deploy:** o código a partir da V2 depende de `orders.card_id` preenchido pela
+> migração. Não publique esta versão num ambiente com `FLYWAY_ENABLED=false`:
+> com `ddl-auto=update`, o Hibernate criaria a coluna vazia, sem a migração dos
+> vínculos nem os índices, e as comandas abertas deixariam de ser encontradas
+> pelo cartão.
+
 ## Produção
 
 1. Obter o dump de produção (abaixo).

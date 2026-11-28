@@ -148,6 +148,8 @@ class LocalBaselineSchemaTest {
         return Flyway.configure()
                 .dataSource(jdbcUrl(database), POSTGRES.getUsername(), POSTGRES.getPassword())
                 .locations("classpath:db/migration")
+                // Este teste valida só a V1 contra o snapshot local.
+                .target("1")
                 .baselineOnMigrate(false)
                 .cleanDisabled(true)
                 .load();
