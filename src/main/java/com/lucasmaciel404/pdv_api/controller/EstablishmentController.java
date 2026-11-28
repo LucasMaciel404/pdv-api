@@ -52,13 +52,15 @@ public class EstablishmentController {
     @PostMapping("/{establishmentId}")
     public ResponseEntity<AddUserToEstablishmentResponse> addUserToEstablishment(
             @PathVariable UUID establishmentId,
-            @RequestBody AddUserToEstablishmentRequest request
+            @RequestBody AddUserToEstablishmentRequest request,
+            Authentication authentication
     ) {
         UserEstablishment userEstablishment =
                 establishmentService.setUserToEstablishment(
                         request.userId(),
                         establishmentId,
-                        request.role()
+                        request.role(),
+                        authentication.getName()
                 );
 
         AddUserToEstablishmentResponse response =
@@ -102,9 +104,14 @@ public class EstablishmentController {
     @PutMapping("/{id}")
     public ResponseEntity<UpdateEstablishmentResponse> update(
             @PathVariable UUID id,
-            @RequestBody Establishment establishment
+            @RequestBody Establishment establishment,
+            Authentication authentication
     ) {
-        Establishment updated = establishmentService.update(id, establishment);
+        Establishment updated = establishmentService.update(
+                id,
+                establishment,
+                authentication.getName()
+        );
 
         return ResponseEntity.ok(
                 establishmentMapper.toUpdateResponse(updated)
@@ -112,8 +119,11 @@ public class EstablishmentController {
     }
 
     @DeleteMapping("/{id}")
-    public ResponseEntity<Void> delete(@PathVariable UUID id) {
-        establishmentService.delete(id);
+    public ResponseEntity<Void> delete(
+            @PathVariable UUID id,
+            Authentication authentication
+    ) {
+        establishmentService.delete(id, authentication.getName());
 
         return ResponseEntity.noContent().build();
     }
