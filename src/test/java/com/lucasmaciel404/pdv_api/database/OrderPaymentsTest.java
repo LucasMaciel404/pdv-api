@@ -76,7 +76,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
         "jwt.expiration=3600000",
         "stripe.secret-key=sk_test_dummy",
         "stripe.webhook-secret=whsec_dummy",
-        "resend.api.key=re_dummy"
+        "resend.api.key=re_dummy",
+        // Chave só de teste (32 bytes em Base64).
+        "documents.encryption.keys=v1:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+        "documents.encryption.active-key=v1"
 })
 @Testcontainers(disabledWithoutDocker = true)
 class OrderPaymentsTest {
@@ -104,6 +107,7 @@ class OrderPaymentsTest {
     @Autowired private CardRepository cardRepository;
     @Autowired private ProductRepository productRepository;
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private com.lucasmaciel404.pdv_api.service.crypto.DocumentCipher cipher;
     @Autowired private com.lucasmaciel404.pdv_api.repository.EstablishmentInfinitePayConfigRepository infinitePayConfigs;
     @Autowired private com.lucasmaciel404.pdv_api.service.infinitepay.InfinitePayConfigService configService;
     @Autowired private com.lucasmaciel404.pdv_api.repository.OrderAuditEventRepository auditRepository;
@@ -871,7 +875,8 @@ class OrderPaymentsTest {
         assertThat(updated.id()).isEqualTo(created.id());
         assertThat(updated.handle()).isEqualTo("meu_bar_2");
         assertThat(configService.get(est, s.owner).docNumberMasked()).isEqualTo("*******8909");
-        assertThat(infinitePayConfigs.findById(created.id()).orElseThrow().getDocNumber()).isEqualTo("12345678909");
+        assertThat(cipher.decrypt(infinitePayConfigs.findById(created.id()).orElseThrow().getDocNumber(), est))
+                .isEqualTo("12345678909");
 
         assertApiCode(() -> configService.upsert(est, new InfinitePayConfigRequest("x", "123"), s.owner),
                 InfinitePayConfigService.CODE_INVALID_DOC_NUMBER);
@@ -910,7 +915,7 @@ class OrderPaymentsTest {
         configService.upsert(s.establishment.getId(), new InfinitePayConfigRequest("conta_nova", "12345678909"), s.owner);
         var stored = paymentRepository.findById(start.paymentId()).orElseThrow();
         assertThat(stored.getSentHandle()).isEqualTo(s.account.getHandle());
-        assertThat(stored.getSentDocNumber()).isEqualTo("27346981000144");
+        assertThat(cipher.decrypt(stored.getSentDocNumber(), s.establishment.getId())).isEqualTo("27346981000144");
 
         var next = payments.startTap(order.getId(), debit(new BigDecimal("5.00"), null), s.owner, null);
         assertThat(next.handle()).isEqualTo("conta_nova");
@@ -944,6 +949,54 @@ class OrderPaymentsTest {
             assertThat(view.toString()).doesNotContain("conta_nova").doesNotContain("outra_conta")
                     .doesNotContain(s.account.getHandle()).doesNotContain("0144").doesNotContain("8909");
         }
+    }
+
+    @Test
+    void documentsAreStoredEncryptedPerEstablishmentAndReadableOnlyByTheOwner() {
+        Shop s = shop();
+        Shop other = shop();
+        OrderModel order = s.open();
+        UUID est = s.establishment.getId();
+        configService.upsert(est, new InfinitePayConfigRequest("meu_bar", "27.346.981/0001-44"), s.owner);
+
+        var start = payments.startTap(order.getId(), debit(new BigDecimal("10.00"), null), s.owner, null);
+        assertThat(start.docNumber()).isEqualTo("27346981000144");
+        payments.reportDevice(order.getId(), start.paymentId(), new TapDeviceReportRequest(start.reference(),
+                "NSU-1", "AUT-1", "visa", "u", "a", "meu_bar", "27.346.981/0001-44", null), s.owner, null);
+
+        // No banco: só valores "enc:v1:", sem nenhum dígito do documento em texto.
+        String configDoc = jdbc.queryForObject(
+                "select doc_number from establishment_infinitepay_configs where establishment_id = ? and active",
+                String.class, est);
+        var row = jdbc.queryForMap("select sent_doc_number, merchant_document from order_payments where id = ?",
+                start.paymentId());
+        for (Object stored : List.of(configDoc, row.get("sent_doc_number"), row.get("merchant_document"))) {
+            assertThat((String) stored).startsWith("enc:v1:").doesNotContain("27346981000144")
+                    .doesNotContain("27.346.981");
+        }
+
+        // OWNER: máscara, documento devolvido e comparação funcionam sobre os valores decriptados.
+        assertThat(configService.get(est, s.owner).docNumberMasked()).isEqualTo("**********0144");
+        var detail = payments.detail(order.getId(), start.paymentId(), s.owner, null);
+        assertThat(detail.merchantDocument()).isEqualTo("27.346.981/0001-44");
+        assertThat(detail.sentDocNumberMasked()).isEqualTo("**********0144");
+        assertThat(detail.documentMatches()).isTrue();
+
+        // O valor de um estabelecimento não decripta no outro.
+        assertThatThrownBy(() -> cipher.decrypt(configDoc, other.establishment.getId()))
+                .isInstanceOf(ApiException.class);
+
+        // O banco recusa documento em texto (CHECK da V9).
+        assertThatThrownBy(() -> jdbc.update(
+                "update establishment_infinitepay_configs set doc_number = '27346981000144' where establishment_id = ?",
+                est)).isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> jdbc.update(
+                "update order_payments set merchant_document = '27346981000144' where id = ?", start.paymentId()))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        // WAITER: nada do documento, nem cifrado.
+        String waiterView = payments.summary(order.getId(), s.waiter, null).toString();
+        assertThat(waiterView).doesNotContain("enc:").doesNotContain("0144").doesNotContain("27.346");
     }
 
     @Test
@@ -1090,7 +1143,7 @@ class OrderPaymentsTest {
         var config = new com.lucasmaciel404.pdv_api.model.EstablishmentInfinitePayConfig();
         config.setEstablishment(s.establishment);
         config.setHandle(handle);
-        config.setDocNumber(doc);
+        config.setDocNumber(cipher.encrypt(doc, s.establishment.getId()));
         config.setActive(true);
         config.setUpdatedBy(userRepository.findByEmail(s.owner).orElseThrow());
         config.setCreatedAt(Instant.now());

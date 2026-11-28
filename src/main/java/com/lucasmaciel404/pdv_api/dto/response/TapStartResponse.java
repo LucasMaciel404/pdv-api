@@ -32,7 +32,8 @@ public record TapStartResponse(
         boolean created,
         OrderFinancialSummaryResponse summary
 ) {
-    public static TapStartResponse of(OrderPaymentModel payment, OrderFinancialSummaryResponse summary,
+    /** @param docNumber documento decriptado da conta enviada (somente na resposta ao OWNER) */
+    public static TapStartResponse of(OrderPaymentModel payment, String docNumber, OrderFinancialSummaryResponse summary,
                                       boolean created) {
         return new TapStartResponse(
                 payment.getId(),
@@ -44,7 +45,7 @@ public record TapStartResponse(
                 payment.getTapPaymentMethod() != null ? payment.getTapPaymentMethod().deepLinkValue() : null,
                 payment.getInstallments(),
                 payment.getSentHandle(),
-                payment.getSentDocNumber(),
+                docNumber,
                 created,
                 summary
         );

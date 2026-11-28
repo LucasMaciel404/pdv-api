@@ -227,3 +227,20 @@ No PowerShell, troque `$PWD` por `${PWD}`.
   para impedir conta de outro estabelecimento. Sem dados retroativos.
 - Contrato completo para o Mobile: `docs/payments-api.md`.
 - Validada em PostgreSQL 16.15 descartável; não aplicada no banco local.
+
+## V9: documentos criptografados
+
+- `V9__encrypt_documents.sql` (aditiva): `doc_number`, `sent_doc_number` e
+  `merchant_document` passam a guardar `enc:<versao>:<base64>` (AES-256-GCM na
+  aplicação, AAD amarrado ao estabelecimento). CHECKs `NOT VALID` recusam texto
+  em qualquer escrita nova.
+- Chaves só por ambiente ou secret manager, nunca no Git nem no banco:
+  `DOCUMENT_ENCRYPTION_KEYS=v1:<base64 de 32 bytes>` e
+  `DOCUMENT_ENCRYPTION_ACTIVE_KEY=v1`. Para gerar uma chave:
+  `openssl rand -base64 32`.
+- Rotação: adicionar `v2:<nova>` mantendo `v1`, trocar a ativa para `v2` e subir
+  uma vez com `DOCUMENT_ENCRYPTION_MIGRATE_ON_STARTUP=true` (recriptografa tudo e
+  converte documentos antigos em texto, se houver). Depois disso a `v1` pode sair.
+- Sem chaves, a API sobe e as operações com documento respondem 503. Chaves
+  malformadas impedem a inicialização.
+- Validada em PostgreSQL 16.15 descartável; não aplicada no banco local.

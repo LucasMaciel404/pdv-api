@@ -20,7 +20,8 @@ import java.util.UUID;
 /**
  * Configuração InfinitePay por estabelecimento. Somente o OWNER do
  * estabelecimento (vínculo real, não o id enviado) consulta ou altera.
- * Documento guardado só com dígitos, devolvido mascarado e nunca logado.
+ * Documento guardado só com dígitos e criptografado (DocumentCipher), devolvido
+ * mascarado e nunca logado. Sem a chave configurada, as operações respondem 503.
  */
 @Service
 @RequiredArgsConstructor
@@ -32,6 +33,7 @@ public class InfinitePayConfigService {
 
     private final EstablishmentInfinitePayConfigRepository repository;
     private final AccessService accessService;
+    private final com.lucasmaciel404.pdv_api.service.crypto.DocumentCipher documentCipher;
     private final Clock clock;
 
     @Transactional(readOnly = true)
@@ -63,7 +65,8 @@ public class InfinitePayConfigService {
                     return created;
                 });
         config.setHandle(request.handle().trim());
-        config.setDocNumber(doc);
+        // Criptografado antes de gravar (AES-256-GCM, amarrado ao estabelecimento).
+        config.setDocNumber(documentCipher.encrypt(doc, establishmentId));
         config.setUpdatedBy(link.getUser());
         config.setUpdatedAt(now);
 
@@ -96,12 +99,12 @@ public class InfinitePayConfigService {
                         "Configure a conta InfinitePay do estabelecimento antes de iniciar um pagamento Tap."));
     }
 
-    private static InfinitePayConfigResponse toResponse(EstablishmentInfinitePayConfig c) {
+    private InfinitePayConfigResponse toResponse(EstablishmentInfinitePayConfig c) {
         return new InfinitePayConfigResponse(
                 c.getId(),
                 c.getEstablishment().getId(),
                 c.getHandle(),
-                DocumentMask.mask(c.getDocNumber()),
+                DocumentMask.mask(documentCipher.decrypt(c.getDocNumber(), c.getEstablishment().getId())),
                 c.isActive(),
                 c.getUpdatedBy() != null ? c.getUpdatedBy().getName() : null,
                 c.getCreatedAt(),

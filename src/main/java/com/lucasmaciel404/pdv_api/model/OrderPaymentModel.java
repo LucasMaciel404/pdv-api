@@ -132,7 +132,7 @@ public class OrderPaymentModel {
     @Column(name = "merchant_handle", length = 100)
     private String merchantHandle;
 
-    @Column(name = "merchant_document", length = 32)
+    @Column(name = "merchant_document", length = 255)
     private String merchantDocument;
 
     @Column(name = "device_warning", length = 255)
@@ -147,6 +147,6 @@ public class OrderPaymentModel {
     @Column(name = "sent_handle", length = 100)
     private String sentHandle;
 
-    @Column(name = "sent_doc_number", length = 14)
+    @Column(name = "sent_doc_number", length = 255)
     private String sentDocNumber;
 }

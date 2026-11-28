@@ -34,8 +34,8 @@ public class EstablishmentInfinitePayConfig {
     @Column(nullable = false, length = 100)
     private String handle;
 
-    /** Somente dígitos (CPF ou CNPJ). Nunca registrar em log nem devolver completo na consulta comum. */
-    @Column(name = "doc_number", nullable = false, length = 14)
+    /** CPF ou CNPJ (só dígitos) criptografado com DocumentCipher (V9). Nunca registrar em log nem devolver completo na consulta comum. */
+    @Column(name = "doc_number", nullable = false, length = 255)
     private String docNumber;
 
     @Column(nullable = false)

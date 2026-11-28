@@ -90,6 +90,7 @@ public class OrderPaymentService {
     private final EstablishmentContextResolver contextResolver;
     private final OrderAuditEventRepository auditRepository;
     private final com.lucasmaciel404.pdv_api.service.infinitepay.InfinitePayConfigService infinitePayConfigService;
+    private final com.lucasmaciel404.pdv_api.service.crypto.DocumentCipher documentCipher;
     private final Clock clock;
 
     /** Resultado de um registro: {@code created=false} quando foi repetição. */
@@ -182,7 +183,7 @@ public class OrderPaymentService {
         payment.setStatus(PaymentStatusEnum.DEVICE_REPORTED);
         payment.setTapPaymentMethod(request.paymentMethod());
         payment.setInstallments(request.installments());
-        applyReport(payment, request.report());
+        applyReport(payment, request.report(), order.getEstablishment().getId());
         payment.setReportedAt(payment.getCreatedAt());
         paymentRepository.save(payment);
         audit(order, payment, OrderAuditActionEnum.TAP_DEVICE_REPORTED, link.getUser(), null);
@@ -217,7 +218,8 @@ public class OrderPaymentService {
                     throw new ApiException(HttpStatus.CONFLICT, CODE_IDEMPOTENCY_KEY_REUSED,
                             "Este identificador de requisição já foi usado em outro pagamento.");
                 }
-                return TapStartResponse.of(p, toSummary(order, true), false);
+                return TapStartResponse.of(p, documentCipher.tryDecrypt(p.getSentDocNumber(), order.getEstablishment().getId()),
+                        toSummary(order, true), false);
             }
         }
 
@@ -227,6 +229,7 @@ public class OrderPaymentService {
         requireTapAmount(amount, request.installments());
         // Conta de recebimento sempre a do estabelecimento da comanda (nunca do cliente).
         var account = infinitePayConfigService.requireActiveForTap(order.getEstablishment().getId());
+        String accountDoc = documentCipher.decrypt(account.getDocNumber(), order.getEstablishment().getId());
 
         OrderPaymentModel payment = newPayment(order, link, PaymentMethodEnum.INFINITEPAY_TAP,
                 PaymentProviderEnum.INFINITEPAY, amount, clientRequestId, Instant.now(clock));
@@ -240,7 +243,7 @@ public class OrderPaymentService {
         paymentRepository.save(payment);
         audit(order, payment, OrderAuditActionEnum.TAP_STARTED, link.getUser(), null);
 
-        return TapStartResponse.of(payment, toSummary(order, true), true);
+        return TapStartResponse.of(payment, accountDoc, toSummary(order, true), true);
     }
 
     /**
@@ -284,7 +287,7 @@ public class OrderPaymentService {
         }
 
         payment.setStatus(PaymentStatusEnum.DEVICE_REPORTED);
-        applyReport(payment, report);
+        applyReport(payment, report, order.getEstablishment().getId());
         payment.setReportedAt(Instant.now(clock));
         paymentRepository.save(payment);
         audit(order, payment, OrderAuditActionEnum.TAP_DEVICE_REPORTED, link.getUser(),
@@ -427,7 +430,7 @@ public class OrderPaymentService {
         boolean legacy = isLegacyUntracked(order, rows.isEmpty());
         List<OrderPaymentResponse> history = rows.stream()
                 .filter(p -> details || p.getMethod() == PaymentMethodEnum.CASH)
-                .map(OrderPaymentService::toResponse)
+                .map(this::toResponse)
                 .toList();
         BigDecimal zero = OrderTotals.money(BigDecimal.ZERO);
 
@@ -572,7 +575,7 @@ public class OrderPaymentService {
     }
 
     /** Guarda os dados do retorno (diagnóstico e suporte); nenhum deles confirma o pagamento. */
-    private static void applyReport(OrderPaymentModel payment, TapDeviceReportRequest report) {
+    private void applyReport(OrderPaymentModel payment, TapDeviceReportRequest report, UUID establishmentId) {
         payment.setReportedOrderId(blankToNull(report.orderId()));
         payment.setTransactionNsu(blankToNull(report.transactionNsu()));
         payment.setAuthorizationCode(blankToNull(report.authorizationCode()));
@@ -580,7 +583,8 @@ public class OrderPaymentService {
         payment.setDeviceUserId(blankToNull(report.userId()));
         payment.setDeviceAccessId(blankToNull(report.accessId()));
         payment.setMerchantHandle(blankToNull(report.handle()));
-        payment.setMerchantDocument(blankToNull(report.merchantDocument()));
+        // Criptografado antes de gravar; sem chave configurada, 503 e nada é salvo.
+        payment.setMerchantDocument(documentCipher.encrypt(blankToNull(report.merchantDocument()), establishmentId));
         payment.setDeviceWarning(blankToNull(report.warning()));
     }
 
@@ -590,10 +594,9 @@ public class OrderPaymentService {
                 : p.getSentHandle().equalsIgnoreCase(p.getMerchantHandle());
     }
 
-    private static Boolean documentMatches(OrderPaymentModel p) {
-        String returned = com.lucasmaciel404.pdv_api.service.infinitepay.DocumentMask.digits(p.getMerchantDocument());
-        return p.getSentDocNumber() == null || returned == null || returned.isEmpty() ? null
-                : p.getSentDocNumber().equals(returned);
+    private static Boolean documentMatches(String sentDoc, String returnedDoc) {
+        String returned = com.lucasmaciel404.pdv_api.service.infinitepay.DocumentMask.digits(returnedDoc);
+        return sentDoc == null || returned == null || returned.isEmpty() ? null : sentDoc.equals(returned);
     }
 
     private static boolean isOwner(UserEstablishment link) {
@@ -654,19 +657,22 @@ public class OrderPaymentService {
         return payment;
     }
 
-    private static OrderPaymentResponse toResponse(OrderPaymentModel p) {
+    private OrderPaymentResponse toResponse(OrderPaymentModel p) {
+        UUID establishmentId = p.getEstablishment().getId();
+        String sentDoc = documentCipher.tryDecrypt(p.getSentDocNumber(), establishmentId);
+        String returnedDoc = documentCipher.tryDecrypt(p.getMerchantDocument(), establishmentId);
         return new OrderPaymentResponse(
                 p.getId(), p.getMethod(), p.getProvider(), p.getStatus(), p.getAmount(),
                 p.getReceivedAmount(), p.getChangeAmount(), p.getTransactionNsu(), p.getAuthorizationCode(),
                 p.getCreatedBy() != null ? p.getCreatedBy().getName() : null,
                 p.getCreatedAt(), p.getConfirmedAt(), p.getRejectedAt(), p.getRejectionReason(),
                 p.getTapPaymentMethod(), p.getInstallments(), p.getReportedOrderId(), p.getCardBrand(),
-                p.getDeviceUserId(), p.getDeviceAccessId(), p.getMerchantHandle(), p.getMerchantDocument(),
+                p.getDeviceUserId(), p.getDeviceAccessId(), p.getMerchantHandle(), returnedDoc,
                 p.getDeviceWarning(),
                 p.getSentHandle(),
-                com.lucasmaciel404.pdv_api.service.infinitepay.DocumentMask.mask(p.getSentDocNumber()),
+                com.lucasmaciel404.pdv_api.service.infinitepay.DocumentMask.mask(sentDoc),
                 handleMatches(p),
-                documentMatches(p)
+                documentMatches(sentDoc, returnedDoc)
         );
     }
 

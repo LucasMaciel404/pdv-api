@@ -47,7 +47,8 @@ PUT /establishments/5a54.../infinitepay-config
 ```
 
 - `handle`: letras, dígitos, `_`, `.` e `-` (até 100).
-- `docNumber`: CPF (11) ou CNPJ (14 dígitos); a pontuação é removida. Guardado só com dígitos e nunca registrado em log.
+- `docNumber`: CPF (11) ou CNPJ (14 dígitos); a pontuação é removida. Guardado criptografado (AES-256-GCM, chave fora do banco) e nunca registrado em log.
+- Sem a chave de criptografia configurada no servidor, as operações que leem ou gravam documento respondem 503 `DOCUMENT_ENCRYPTION_UNAVAILABLE` (configuração, início do Tap e retorno com `merchantDocument`). Leituras de resumo e detalhe seguem funcionando, com os campos de documento nulos.
 - No máximo uma configuração ativa por estabelecimento.
 
 ## Saldo e reservas
@@ -103,6 +104,7 @@ POST /order/{orderId}/payments/infinitepay-tap/start
 | Débito: sem `installments` | 400 `TAP_INSTALLMENTS_INVALID` |
 | Valor mínimo R$ 1,00 | 400 `TAP_AMOUNT_BELOW_MINIMUM` |
 | Conta InfinitePay ativa no estabelecimento | 409 `INFINITEPAY_NOT_CONFIGURED` |
+| Criptografia de documentos configurada no servidor | 503 `DOCUMENT_ENCRYPTION_UNAVAILABLE` |
 | Valor ≤ disponível | 409 `PAYMENT_EXCEEDS_BALANCE` / `NOTHING_TO_PAY` |
 
 Nenhuma regra violada cria pagamento, reserva ou evento de auditoria. Resposta 201 (200 em repetição):
