@@ -4,6 +4,10 @@ import com.lucasmaciel404.pdv_api.dto.request.CashPaymentRequest;
 import com.lucasmaciel404.pdv_api.dto.request.RejectPaymentRequest;
 import com.lucasmaciel404.pdv_api.dto.request.ServiceFeeWaiverRequest;
 import com.lucasmaciel404.pdv_api.dto.request.TapPaymentRequest;
+import com.lucasmaciel404.pdv_api.dto.request.TapStartRequest;
+import com.lucasmaciel404.pdv_api.dto.request.TapDeviceReportRequest;
+import com.lucasmaciel404.pdv_api.dto.response.TapStartResponse;
+import com.lucasmaciel404.pdv_api.dto.response.OrderPaymentResponse;
 import com.lucasmaciel404.pdv_api.dto.response.OrderFinancialSummaryResponse;
 import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
 import com.lucasmaciel404.pdv_api.service.payment.OrderPaymentService;
@@ -92,6 +96,59 @@ public class OrderPaymentController {
     ) {
         return ResponseEntity.ok(paymentService.reject(orderId, paymentId,
                 request != null ? request.reason() : null, authentication.getName(), establishmentId));
+    }
+
+    /** OWNER: inicia a tentativa (PENDING, reserva o saldo) e devolve os dados do Deep Link. */
+    @PostMapping("/payments/infinitepay-tap/start")
+    public ResponseEntity<TapStartResponse> startTap(
+            @PathVariable UUID orderId,
+            @Valid @RequestBody(required = false) TapStartRequest request,
+            Authentication authentication,
+            @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false) String establishmentId
+    ) {
+        TapStartResponse response = paymentService.startTap(orderId,
+                request != null ? request.amount() : null, request != null ? request.clientRequestId() : null,
+                authentication.getName(), establishmentId);
+        return ResponseEntity.status(response.created() ? HttpStatus.CREATED : HttpStatus.OK).body(response);
+    }
+
+    /** OWNER: retorno do app InfinitePay (DEVICE_REPORTED). Não confirma o pagamento. */
+    @PostMapping("/payments/{paymentId}/device-report")
+    public ResponseEntity<OrderFinancialSummaryResponse> deviceReport(
+            @PathVariable UUID orderId,
+            @PathVariable UUID paymentId,
+            @Valid @RequestBody(required = false) TapDeviceReportRequest request,
+            Authentication authentication,
+            @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false) String establishmentId
+    ) {
+        return ResponseEntity.ok(paymentService.reportDevice(orderId, paymentId,
+                request != null ? request.transactionNsu() : null,
+                request != null ? request.authorizationCode() : null,
+                authentication.getName(), establishmentId));
+    }
+
+    /** OWNER: cancela a tentativa (distinto da recusa). Libera a reserva. */
+    @PostMapping("/payments/{paymentId}/cancel")
+    public ResponseEntity<OrderFinancialSummaryResponse> cancel(
+            @PathVariable UUID orderId,
+            @PathVariable UUID paymentId,
+            @Valid @RequestBody(required = false) RejectPaymentRequest request,
+            Authentication authentication,
+            @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false) String establishmentId
+    ) {
+        return ResponseEntity.ok(paymentService.cancel(orderId, paymentId,
+                request != null ? request.reason() : null, authentication.getName(), establishmentId));
+    }
+
+    /** OWNER: detalhes de um pagamento (NSU, autorização, conciliação). */
+    @GetMapping("/payments/{paymentId}")
+    public ResponseEntity<OrderPaymentResponse> detail(
+            @PathVariable UUID orderId,
+            @PathVariable UUID paymentId,
+            Authentication authentication,
+            @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false) String establishmentId
+    ) {
+        return ResponseEntity.ok(paymentService.detail(orderId, paymentId, authentication.getName(), establishmentId));
     }
 
     @PutMapping("/service-fee-waiver")

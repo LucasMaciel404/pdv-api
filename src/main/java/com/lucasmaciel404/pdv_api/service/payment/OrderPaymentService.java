@@ -13,7 +13,13 @@ import com.lucasmaciel404.pdv_api.exception.ApiException;
 import com.lucasmaciel404.pdv_api.model.OrderModel;
 import com.lucasmaciel404.pdv_api.model.OrderPaymentModel;
 import com.lucasmaciel404.pdv_api.model.UserEstablishment;
+import com.lucasmaciel404.pdv_api.repository.OrderAuditEventRepository;
 import com.lucasmaciel404.pdv_api.repository.OrderItemsRepository;
+import com.lucasmaciel404.pdv_api.dto.enums.model.OrderAuditActionEnum;
+import com.lucasmaciel404.pdv_api.model.OrderAuditEventModel;
+import com.lucasmaciel404.pdv_api.model.OrderItemsModel;
+import com.lucasmaciel404.pdv_api.model.UserModel;
+import com.lucasmaciel404.pdv_api.dto.response.TapStartResponse;
 import com.lucasmaciel404.pdv_api.repository.OrderPaymentRepository;
 import com.lucasmaciel404.pdv_api.repository.OrderRepository;
 import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
@@ -58,11 +64,13 @@ public class OrderPaymentService {
     public static final String CODE_BALANCE_DUE = "BALANCE_DUE";
     public static final String CODE_PAYMENTS_EXCEED_TOTAL = "PAYMENTS_EXCEED_TOTAL";
     public static final String CODE_IDEMPOTENCY_KEY_REUSED = "IDEMPOTENCY_KEY_REUSED";
+    public static final String CODE_PAYMENT_NOT_STARTED = "PAYMENT_NOT_STARTED";
 
     private final OrderRepository orderRepository;
     private final OrderItemsRepository orderItemsRepository;
     private final OrderPaymentRepository paymentRepository;
     private final EstablishmentContextResolver contextResolver;
+    private final OrderAuditEventRepository auditRepository;
     private final Clock clock;
 
     /** Resultado de um registro: {@code created=false} quando foi repetição. */
@@ -89,7 +97,7 @@ public class OrderPaymentService {
         UserEstablishment link = requireOrderRole(email, establishmentHeader);
         OrderModel order = orderRepository.findByIdAndEstablishment_Id(orderId, link.getEstablishment().getId())
                 .orElseThrow(() -> orderNotFound(orderId));
-        return toSummary(order);
+        return toSummary(order, isOwner(link));
     }
 
     // ---------------------------------------------------------------------
@@ -126,7 +134,7 @@ public class OrderPaymentService {
         payment.setConfirmedAt(now);
         paymentRepository.save(payment);
 
-        return new Registration(toSummary(order), true);
+        return new Registration(toSummary(order, isOwner(link)), true);
     }
 
     @Transactional
@@ -148,7 +156,9 @@ public class OrderPaymentService {
         payment.setStatus(PaymentStatusEnum.DEVICE_REPORTED);
         payment.setTransactionNsu(blankToNull(request.transactionNsu()));
         payment.setAuthorizationCode(blankToNull(request.authorizationCode()));
+        payment.setReportedAt(payment.getCreatedAt());
         paymentRepository.save(payment);
+        audit(order, payment, OrderAuditActionEnum.TAP_DEVICE_REPORTED, link.getUser(), null);
 
         return new Registration(toSummary(order), true);
     }
@@ -157,6 +167,66 @@ public class OrderPaymentService {
     // Conciliação (somente OWNER)
     // ---------------------------------------------------------------------
 
+    /**
+     * Início explícito da tentativa InfiniteTap (OWNER): cria o pagamento
+     * PENDING e reserva o valor sob o lock da comanda. A resposta traz os
+     * dados para o Mobile montar o Deep Link; abrir o app não prova nada.
+     */
+    @Transactional
+    public TapStartResponse startTap(UUID orderId, BigDecimal requestedAmount, UUID clientRequestId,
+                                     String email, String header) {
+        UserEstablishment link = requireOwner(email, header);
+        OrderModel order = lockOpenOrder(orderId, link);
+
+        if (clientRequestId != null) {
+            var existing = paymentRepository
+                    .findByEstablishment_IdAndClientRequestId(link.getEstablishment().getId(), clientRequestId);
+            if (existing.isPresent()) {
+                OrderPaymentModel p = existing.get();
+                if (!p.getOrder().getId().equals(order.getId()) || p.getMethod() != PaymentMethodEnum.INFINITEPAY_TAP) {
+                    throw new ApiException(HttpStatus.CONFLICT, CODE_IDEMPOTENCY_KEY_REUSED,
+                            "Este identificador de requisição já foi usado em outro pagamento.");
+                }
+                return TapStartResponse.of(p, toSummary(order, true), false);
+            }
+        }
+
+        BigDecimal available = balance(order).availableToPay();
+        BigDecimal amount = requestedAmount != null ? OrderTotals.money(requestedAmount) : available;
+        requirePayable(amount, available);
+
+        OrderPaymentModel payment = newPayment(order, link, PaymentMethodEnum.INFINITEPAY_TAP,
+                PaymentProviderEnum.INFINITEPAY, amount, clientRequestId, Instant.now(clock));
+        payment.setStatus(PaymentStatusEnum.PENDING);
+        paymentRepository.save(payment);
+        audit(order, payment, OrderAuditActionEnum.TAP_STARTED, link.getUser(), null);
+
+        return TapStartResponse.of(payment, toSummary(order, true), true);
+    }
+
+    /** Retorno do dispositivo (OWNER): PENDING para DEVICE_REPORTED. Nunca confirma. */
+    @Transactional
+    public OrderFinancialSummaryResponse reportDevice(UUID orderId, UUID paymentId, String transactionNsu,
+                                                      String authorizationCode, String email, String header) {
+        UserEstablishment link = requireOwner(email, header);
+        OrderModel order = lockOpenOrder(orderId, link);
+        OrderPaymentModel payment = requireTap(order, paymentId);
+        if (payment.getStatus() != PaymentStatusEnum.PENDING) {
+            throw new ApiException(HttpStatus.CONFLICT, CODE_PAYMENT_NOT_STARTED,
+                    "O pagamento não está aguardando o retorno do dispositivo.");
+        }
+
+        payment.setStatus(PaymentStatusEnum.DEVICE_REPORTED);
+        payment.setTransactionNsu(blankToNull(transactionNsu));
+        payment.setAuthorizationCode(blankToNull(authorizationCode));
+        payment.setReportedAt(Instant.now(clock));
+        paymentRepository.save(payment);
+        audit(order, payment, OrderAuditActionEnum.TAP_DEVICE_REPORTED, link.getUser(), null);
+
+        return toSummary(order, true);
+    }
+
+    /** Conciliação (OWNER): única forma de um Tap quitar o saldo. */
     @Transactional
     public OrderFinancialSummaryResponse confirm(UUID orderId, UUID paymentId, String email, String header) {
         UserEstablishment link = requireOwner(email, header);
@@ -167,10 +237,12 @@ public class OrderPaymentService {
         payment.setConfirmedBy(link.getUser());
         payment.setConfirmedAt(Instant.now(clock));
         paymentRepository.save(payment);
+        audit(order, payment, OrderAuditActionEnum.TAP_CONFIRMED, link.getUser(), null);
 
-        return toSummary(order);
+        return toSummary(order, true);
     }
 
+    /** Recusa na conciliação (OWNER): o valor não entrou. Libera a reserva. */
     @Transactional
     public OrderFinancialSummaryResponse reject(UUID orderId, UUID paymentId, String reason,
                                                 String email, String header) {
@@ -183,8 +255,37 @@ public class OrderPaymentService {
         payment.setRejectedAt(Instant.now(clock));
         payment.setRejectionReason(blankToNull(reason));
         paymentRepository.save(payment);
+        audit(order, payment, OrderAuditActionEnum.TAP_REJECTED, link.getUser(), blankToNull(reason));
 
-        return toSummary(order);
+        return toSummary(order, true);
+    }
+
+    /** Cancelamento da tentativa (OWNER): desistência, distinta da recusa. Libera a reserva. */
+    @Transactional
+    public OrderFinancialSummaryResponse cancel(UUID orderId, UUID paymentId, String reason,
+                                                String email, String header) {
+        UserEstablishment link = requireOwner(email, header);
+        OrderModel order = lockOpenOrder(orderId, link);
+        OrderPaymentModel payment = requirePending(order, paymentId);
+
+        payment.setStatus(PaymentStatusEnum.CANCELED);
+        payment.setCanceledBy(link.getUser());
+        payment.setCanceledAt(Instant.now(clock));
+        payment.setCancelReason(blankToNull(reason));
+        paymentRepository.save(payment);
+        audit(order, payment, OrderAuditActionEnum.TAP_CANCELED, link.getUser(), blankToNull(reason));
+
+        return toSummary(order, true);
+    }
+
+    /** Detalhes de um pagamento (somente OWNER). */
+    @Transactional(readOnly = true)
+    public OrderPaymentResponse detail(UUID orderId, UUID paymentId, String email, String header) {
+        UserEstablishment link = requireOwner(email, header);
+        OrderModel order = orderRepository.findByIdAndEstablishment_Id(orderId, link.getEstablishment().getId())
+                .orElseThrow(() -> orderNotFound(orderId));
+        return toResponse(paymentRepository.findByIdAndOrder_Id(paymentId, order.getId())
+                .orElseThrow(() -> new EntityNotFoundException("Pagamento não encontrado: " + paymentId)));
     }
 
     // ---------------------------------------------------------------------
@@ -203,7 +304,9 @@ public class OrderPaymentService {
 
         requireTotalCoversPayments(order);
         orderRepository.save(order);
-        return toSummary(order);
+        audit(order, null, waived ? OrderAuditActionEnum.SERVICE_FEE_WAIVED : OrderAuditActionEnum.SERVICE_FEE_RESTORED,
+                link.getUser(), null);
+        return toSummary(order, true);
     }
 
     // ---------------------------------------------------------------------
@@ -214,7 +317,7 @@ public class OrderPaymentService {
         return new Balance(
                 OrderTotals.of(order, orderItemsRepository.findAllByOrder_Id(order.getId())),
                 OrderTotals.money(paymentRepository.sumAmount(order.getId(), PaymentStatusEnum.CONFIRMED)),
-                OrderTotals.money(paymentRepository.sumAmount(order.getId(), PaymentStatusEnum.DEVICE_REPORTED))
+                OrderTotals.money(paymentRepository.sumAmountIn(order.getId(), PaymentStatusEnum.RESERVING))
         );
     }
 
@@ -242,13 +345,23 @@ public class OrderPaymentService {
     }
 
     public OrderFinancialSummaryResponse toSummary(OrderModel order) {
+        return toSummary(order, true);
+    }
+
+    /**
+     * @param details OWNER: todos os pagamentos. WAITER: somente os de dinheiro (troco
+     *                a devolver); nenhum detalhe do InfiniteTap (NSU, autorizacao,
+     *                conciliacao). Os totais (pago, reservado, saldo) sao os mesmos.
+     */
+    public OrderFinancialSummaryResponse toSummary(OrderModel order, boolean details) {
         Balance balance = balance(order);
         boolean open = order.getStatus() == OrderStatusEnum.OPEN;
-        List<OrderPaymentResponse> history = paymentRepository.findAllByOrder_IdOrderByCreatedAtAsc(order.getId())
-                .stream()
+        List<OrderPaymentModel> rows = paymentRepository.findAllByOrder_IdOrderByCreatedAtAsc(order.getId());
+        boolean legacy = isLegacyUntracked(order, rows.isEmpty());
+        List<OrderPaymentResponse> history = rows.stream()
+                .filter(p -> details || p.getMethod() == PaymentMethodEnum.CASH)
                 .map(OrderPaymentService::toResponse)
                 .toList();
-        boolean legacy = isLegacyUntracked(order, history.isEmpty());
         BigDecimal zero = OrderTotals.money(BigDecimal.ZERO);
 
         return new OrderFinancialSummaryResponse(
@@ -344,11 +457,56 @@ public class OrderPaymentService {
     private OrderPaymentModel requirePending(OrderModel order, UUID paymentId) {
         OrderPaymentModel payment = paymentRepository.findByIdAndOrder_Id(paymentId, order.getId())
                 .orElseThrow(() -> new EntityNotFoundException("Pagamento não encontrado: " + paymentId));
-        if (payment.getStatus() != PaymentStatusEnum.DEVICE_REPORTED) {
+        if (!PaymentStatusEnum.RESERVING.contains(payment.getStatus())) {
             throw new ApiException(HttpStatus.CONFLICT, CODE_PAYMENT_NOT_PENDING,
                     "O pagamento não está aguardando conciliação.");
         }
         return payment;
+    }
+
+    private OrderPaymentModel requireTap(OrderModel order, UUID paymentId) {
+        OrderPaymentModel payment = paymentRepository.findByIdAndOrder_Id(paymentId, order.getId())
+                .orElseThrow(() -> new EntityNotFoundException("Pagamento não encontrado: " + paymentId));
+        if (payment.getMethod() != PaymentMethodEnum.INFINITEPAY_TAP) {
+            throw new ApiException(HttpStatus.CONFLICT, CODE_PAYMENT_NOT_PENDING, "O pagamento não é InfiniteTap.");
+        }
+        return payment;
+    }
+
+    private static boolean isOwner(UserEstablishment link) {
+        return link.getRole() == UserRoleEnum.OWNER;
+    }
+
+    private void audit(OrderModel order, OrderPaymentModel payment, OrderAuditActionEnum action, UserModel actor,
+                       String reason) {
+        OrderAuditEventModel event = new OrderAuditEventModel();
+        event.setEstablishment(order.getEstablishment());
+        event.setOrder(order);
+        event.setPayment(payment);
+        event.setAction(action);
+        event.setActor(actor);
+        event.setOccurredAt(Instant.now(clock));
+        event.setAmount(payment != null ? payment.getAmount() : null);
+        event.setReason(reason);
+        auditRepository.save(event);
+    }
+
+    /** Auditoria da remoção de item: snapshot do item antes de apagá-lo. */
+    public void auditItemRemoval(OrderModel order, OrderItemsModel item, UserModel actor, String reason) {
+        OrderAuditEventModel event = new OrderAuditEventModel();
+        event.setEstablishment(order.getEstablishment());
+        event.setOrder(order);
+        event.setAction(OrderAuditActionEnum.ITEM_REMOVED);
+        event.setActor(actor);
+        event.setOccurredAt(Instant.now(clock));
+        event.setOrderItemId(item.getId());
+        event.setProductId(item.getProduct() != null ? item.getProduct().getId() : null);
+        event.setProductName(item.getProduct() != null ? item.getProduct().getName() : "(produto removido)");
+        event.setQuantity(item.getQuantity());
+        event.setUnitPrice(OrderTotals.money(item.getUnitPrice()));
+        event.setLineTotal(OrderTotals.money(item.getUnitPrice().multiply(BigDecimal.valueOf(item.getQuantity()))));
+        event.setReason(blankToNull(reason));
+        auditRepository.save(event);
     }
 
     private static OrderPaymentModel newPayment(OrderModel order, UserEstablishment link, PaymentMethodEnum method,

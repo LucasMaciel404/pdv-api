@@ -130,6 +130,7 @@ class OrderAccessControlTest {
                 orderItemsRepository, productRepository, resolver, accessService,
                 new com.lucasmaciel404.pdv_api.service.payment.OrderPaymentService(orderRepository, orderItemsRepository,
                         paymentRepository, resolver,
+                        mock(com.lucasmaciel404.pdv_api.repository.OrderAuditEventRepository.class),
                         java.time.Clock.systemUTC()));
 
         EstablishmentService establishmentService = com.lucasmaciel404.pdv_api.support.TestAccess.establishmentService(

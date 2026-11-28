@@ -198,3 +198,11 @@ No PowerShell, troque `$PWD` por `${PWD}`.
 - O arquivo fica em `database/baseline/production-schema.sql`. Revise antes de
   decidir se ele entra no repositório.
 - Informe também a saída de `SELECT version();`.
+
+## V6: ciclo do InfiniteTap e auditoria
+
+- `V6__payment_lifecycle_and_audit.sql` (aditiva): estados `PENDING` e `CANCELED`
+  em `order_payments` (com `reported_at` e dados de cancelamento) e a tabela
+  `order_audit_events` (remoção de item com snapshot, dispensa/restauração da
+  taxa e etapas do Tap). Sem registros retroativos.
+- Validada em PostgreSQL 16.15 descartável; não aplicada no banco local.

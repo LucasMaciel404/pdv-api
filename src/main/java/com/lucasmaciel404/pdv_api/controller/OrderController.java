@@ -99,11 +99,12 @@ public class OrderController {
     @DeleteMapping("/items/{itemId}")
     public ResponseEntity<Void> deleteItems(
             @PathVariable UUID itemId,
+            @RequestParam(value = "reason", required = false) String reason,
             Authentication authentication,
             @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false)
             String establishmentId
     ) {
-        orderService.deleteItemById(itemId, authentication.getName(), establishmentId);
+        orderService.deleteItemById(itemId, reason, authentication.getName(), establishmentId);
 
         return ResponseEntity.noContent().build();
     }

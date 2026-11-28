@@ -423,6 +423,12 @@ public class OrderService {
 
     @Transactional
     public void deleteItemById(UUID itemId, String email, String establishmentHeader) {
+        deleteItemById(itemId, null, email, establishmentHeader);
+    }
+
+    /** Remove o item (WAITER/OWNER) e registra a auditoria com snapshot e motivo opcional. */
+    @Transactional
+    public void deleteItemById(UUID itemId, String reason, String email, String establishmentHeader) {
         UUID establishmentId = requireOrderAccess(email, establishmentHeader);
 
         OrderItemsModel item = orderItemsRepository
@@ -441,6 +447,7 @@ public class OrderService {
                     "Cannot delete items from a closed order.");
         }
 
+        paymentService.auditItemRemoval(order, item, accessService.requireAuthenticatedUser(email), reason);
         orderItemsRepository.delete(item);
         orderItemsRepository.flush();
 

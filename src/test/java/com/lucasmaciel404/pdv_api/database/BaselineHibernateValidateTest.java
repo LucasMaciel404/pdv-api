@@ -58,8 +58,8 @@ class BaselineHibernateValidateTest {
         // O schema é exatamente o da V1: o validate não acrescentou nada.
         assertThat(SchemaCatalog.snapshot(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
                 .stream().filter(line -> line.startsWith("column-order|")))
-                // 10 tabelas da V1 + establishment_subscriptions e stripe_events (V3) + order_payments (V5)
-                .hasSize(13);
+                // 10 tabelas da V1 + establishment_subscriptions e stripe_events (V3) + order_payments (V5) + order_audit_events (V6)
+                .hasSize(14);
     }
 
     @Test
@@ -76,7 +76,8 @@ class BaselineHibernateValidateTest {
                         "V2__order_card_integrity.sql",
                         "V3__establishment_subscription.sql",
                         "V4__migrate_legacy_subscriptions.sql",
-                        "V5__order_payments.sql"
+                        "V5__order_payments.sql",
+                        "V6__payment_lifecycle_and_audit.sql"
                 );
         assertThat(flyway.info().pending()).isEmpty();
     }

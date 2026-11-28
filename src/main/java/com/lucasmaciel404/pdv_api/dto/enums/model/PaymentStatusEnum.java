@@ -1,9 +1,15 @@
 package com.lucasmaciel404.pdv_api.dto.enums.model;
 
 /**
- * CONFIRMED: conta no saldo pago.
- * DEVICE_REPORTED: informado pelo dispositivo, aguardando conciliação do OWNER;
- * reserva o valor, mas não quita a comanda.
- * REJECTED: recusado na conciliação; não conta.
+ * PENDING: tentativa InfiniteTap iniciada pelo OWNER; reserva o valor.
+ * DEVICE_REPORTED: o dispositivo informou retorno; continua só reservando.
+ * CONFIRMED: conciliado (ou dinheiro); único estado que quita o saldo.
+ * REJECTED: recusado na conciliação; libera a reserva.
+ * CANCELED: tentativa cancelada pelo OWNER; libera a reserva.
  */
-public enum PaymentStatusEnum { CONFIRMED, DEVICE_REPORTED, REJECTED }
+public enum PaymentStatusEnum {
+    PENDING, DEVICE_REPORTED, CONFIRMED, REJECTED, CANCELED;
+
+    /** Estados que reservam saldo sem quitá-lo. */
+    public static final java.util.List<PaymentStatusEnum> RESERVING = java.util.List.of(PENDING, DEVICE_REPORTED);
+}

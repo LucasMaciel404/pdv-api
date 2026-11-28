@@ -1,6 +1,7 @@
 package com.lucasmaciel404.pdv_api.database;
 
 import com.lucasmaciel404.pdv_api.dto.PedidoDTO;
+import com.lucasmaciel404.pdv_api.dto.enums.model.OrderAuditActionEnum;
 import com.lucasmaciel404.pdv_api.dto.enums.model.OrderStatusEnum;
 import com.lucasmaciel404.pdv_api.dto.enums.model.PaymentMethodEnum;
 import com.lucasmaciel404.pdv_api.dto.enums.model.PaymentStatusEnum;
@@ -98,6 +99,7 @@ class OrderPaymentsTest {
     @Autowired private CardRepository cardRepository;
     @Autowired private ProductRepository productRepository;
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private com.lucasmaciel404.pdv_api.repository.OrderAuditEventRepository auditRepository;
 
     // ---------- cálculo e fechamento ----------
 
@@ -461,6 +463,186 @@ class OrderPaymentsTest {
                 .isInstanceOf(ResponseStatusException.class);
         assertThat(paymentRepository.findById(tapId).orElseThrow().getStatus())
                 .isEqualTo(PaymentStatusEnum.DEVICE_REPORTED);
+    }
+
+    // ---------- ciclo do InfiniteTap (V6) ----------
+
+    @Test
+    void tapLifecycleStartReportConfirmIsAuditedAndOnlyConfirmationSettles() {
+        Shop s = shop();
+        OrderModel order = s.open();
+
+        var start = payments.startTap(order.getId(), null, null, s.owner, null);
+        assertThat(start.created()).isTrue();
+        assertThat(start.status()).isEqualTo(PaymentStatusEnum.PENDING);
+        assertMoney(start.amount(), "27.50");
+        assertThat(start.amountInCents()).isEqualTo(2750L);
+        assertThat(start.reference()).isEqualTo(start.paymentId().toString());
+        assertMoney(start.summary().pendingAmount(), "27.50");
+        assertMoney(start.summary().availableToPay(), "0.00");
+
+        // Reserva impede cobrança duplicada.
+        assertApiCode(() -> payments.registerCash(order.getId(), cash(null, "30.00"), s.waiter, null),
+                OrderPaymentService.CODE_NOTHING_TO_PAY);
+        assertApiCode(() -> payments.startTap(order.getId(), new BigDecimal("1.00"), null, s.owner, null),
+                OrderPaymentService.CODE_NOTHING_TO_PAY);
+
+        var reported = payments.reportDevice(order.getId(), start.paymentId(), "NSU-1", "AUT-1", s.owner, null);
+        assertMoney(reported.paidAmount(), "0.00");
+        assertThat(paymentRepository.findById(start.paymentId()).orElseThrow().getStatus())
+                .isEqualTo(PaymentStatusEnum.DEVICE_REPORTED);
+        assertApiCode(() -> orderService.closeByOrderId(order.getId(), s.owner, null),
+                OrderPaymentService.CODE_BALANCE_DUE);
+        assertApiCode(() -> payments.reportDevice(order.getId(), start.paymentId(), "NSU-2", null, s.owner, null),
+                OrderPaymentService.CODE_PAYMENT_NOT_STARTED);
+
+        assertMoney(payments.confirm(order.getId(), start.paymentId(), s.owner, null).paidAmount(), "27.50");
+        orderService.closeByOrderId(order.getId(), s.owner, null);
+
+        assertThat(auditRepository.findAllByOrder_IdOrderByOccurredAtAsc(order.getId()))
+                .extracting(e -> e.getAction())
+                .containsExactly(OrderAuditActionEnum.TAP_STARTED, OrderAuditActionEnum.TAP_DEVICE_REPORTED,
+                        OrderAuditActionEnum.TAP_CONFIRMED);
+    }
+
+    @Test
+    void rejectAndCancelAreDistinctAuditedAndReleaseTheReservation() {
+        Shop s = shop();
+        OrderModel order = s.open();
+
+        UUID canceled = payments.startTap(order.getId(), new BigDecimal("10.00"), null, s.owner, null).paymentId();
+        var afterCancel = payments.cancel(order.getId(), canceled, "Cliente desistiu", s.owner, null);
+        assertMoney(afterCancel.availableToPay(), "27.50");
+
+        UUID rejected = payments.startTap(order.getId(), new BigDecimal("10.00"), null, s.owner, null).paymentId();
+        payments.reportDevice(order.getId(), rejected, "NSU-9", null, s.owner, null);
+        var afterReject = payments.reject(order.getId(), rejected, "Não consta no extrato", s.owner, null);
+        assertMoney(afterReject.availableToPay(), "27.50");
+        assertMoney(afterReject.pendingAmount(), "0.00");
+
+        assertThat(paymentRepository.findById(canceled).orElseThrow().getStatus()).isEqualTo(PaymentStatusEnum.CANCELED);
+        assertThat(paymentRepository.findById(canceled).orElseThrow().getCancelReason()).isEqualTo("Cliente desistiu");
+        assertThat(paymentRepository.findById(rejected).orElseThrow().getStatus()).isEqualTo(PaymentStatusEnum.REJECTED);
+
+        assertApiCode(() -> payments.cancel(order.getId(), canceled, null, s.owner, null),
+                OrderPaymentService.CODE_PAYMENT_NOT_PENDING);
+        assertApiCode(() -> payments.confirm(order.getId(), rejected, s.owner, null),
+                OrderPaymentService.CODE_PAYMENT_NOT_PENDING);
+
+        assertThat(auditRepository.findAllByOrder_IdOrderByOccurredAtAsc(order.getId()))
+                .extracting(e -> e.getAction())
+                .contains(OrderAuditActionEnum.TAP_CANCELED, OrderAuditActionEnum.TAP_REJECTED);
+    }
+
+    @Test
+    void waiterIsBlockedOnEveryTapStepAndSeesOnlyTheSummary() {
+        Shop s = shop();
+        OrderModel order = s.open();
+        payments.registerCash(order.getId(), cash("5.00", "10.00"), s.waiter, null);
+        var start = payments.startTap(order.getId(), new BigDecimal("10.00"), null, s.owner, null);
+        payments.reportDevice(order.getId(), start.paymentId(), "NSU-SECRET", "AUT-SECRET", s.owner, null);
+        UUID id = start.paymentId();
+
+        List<Runnable> tapCalls = List.of(
+                () -> payments.startTap(order.getId(), null, null, s.waiter, null),
+                () -> payments.reportDevice(order.getId(), id, "x", null, s.waiter, null),
+                () -> payments.confirm(order.getId(), id, s.waiter, null),
+                () -> payments.reject(order.getId(), id, null, s.waiter, null),
+                () -> payments.cancel(order.getId(), id, null, s.waiter, null),
+                () -> payments.detail(order.getId(), id, s.waiter, null));
+        for (Runnable call : tapCalls) {
+            assertThatThrownBy(call::run).isInstanceOf(ResponseStatusException.class);
+        }
+
+        // WAITER: totais completos, só pagamentos em dinheiro, nenhum dado do Tap.
+        var waiterView = payments.summary(order.getId(), s.waiter, null);
+        assertMoney(waiterView.paidAmount(), "5.00");
+        assertMoney(waiterView.pendingAmount(), "10.00");
+        assertMoney(waiterView.availableToPay(), "12.50");
+        assertThat(waiterView.payments()).extracting(p -> p.method()).containsOnly(PaymentMethodEnum.CASH);
+        assertThat(waiterView.toString()).doesNotContain("NSU-SECRET").doesNotContain("AUT-SECRET");
+
+        // OWNER: tudo, inclusive o detalhe individual.
+        assertThat(payments.summary(order.getId(), s.owner, null).payments()).hasSize(2);
+        assertThat(payments.detail(order.getId(), id, s.owner, null).transactionNsu()).isEqualTo("NSU-SECRET");
+    }
+
+    @Test
+    void repeatedAndConcurrentTapStartsReserveOnce() throws Exception {
+        Shop s = shop();
+        OrderModel order = s.open();
+        UUID requestId = UUID.randomUUID();
+
+        var first = payments.startTap(order.getId(), new BigDecimal("10.00"), requestId, s.owner, null);
+        var replay = payments.startTap(order.getId(), new BigDecimal("10.00"), requestId, s.owner, null);
+        assertThat(replay.created()).isFalse();
+        assertThat(replay.paymentId()).isEqualTo(first.paymentId());
+        assertMoney(replay.summary().pendingAmount(), "10.00");
+
+        CountDownLatch go = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            List<Future<Boolean>> results = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                results.add(pool.submit(() -> {
+                    go.await();
+                    try {
+                        payments.startTap(order.getId(), null, null, s.owner, null);
+                        return true;
+                    } catch (ApiException e) {
+                        return false;
+                    }
+                }));
+            }
+            go.countDown();
+            int ok = 0;
+            for (Future<Boolean> r : results) {
+                ok += r.get() ? 1 : 0;
+            }
+            assertThat(ok).isEqualTo(1);
+        } finally {
+            pool.shutdownNow();
+        }
+        assertMoney(payments.summary(order.getId(), s.owner, null).pendingAmount(), "27.50");
+    }
+
+    // ---------- auditoria de itens e taxa (V6) ----------
+
+    @Test
+    void itemRemovalAndFeeWaiverAreAuditedWithSnapshot() {
+        Shop s = shop();
+        OrderModel order = s.open();
+        orderService.addItemsToOrder(s.card1.getCardCode(), s.table1.getId(),
+                List.of(new PedidoDTO(s.snack.getId(), 3, null)), s.waiter, null);
+        UUID snackItem = itemOf(order, s.snack);
+
+        orderService.deleteItemById(snackItem, "Pedido errado", s.waiter, null);
+        payments.setServiceFeeWaiver(order.getId(), true, s.owner, null);
+        payments.setServiceFeeWaiver(order.getId(), false, s.owner, null);
+
+        var events = auditRepository.findAllByOrder_IdOrderByOccurredAtAsc(order.getId());
+        assertThat(events).extracting(e -> e.getAction()).containsExactly(OrderAuditActionEnum.ITEM_REMOVED,
+                OrderAuditActionEnum.SERVICE_FEE_WAIVED, OrderAuditActionEnum.SERVICE_FEE_RESTORED);
+
+        var removal = events.getFirst();
+        assertThat(removal.getOrderItemId()).isEqualTo(snackItem);
+        assertThat(removal.getProductId()).isEqualTo(s.snack.getId());
+        assertThat(removal.getProductName()).isEqualTo("Porção");
+        assertThat(removal.getQuantity()).isEqualTo(3);
+        assertMoney(removal.getUnitPrice(), "5.00");
+        assertMoney(removal.getLineTotal(), "15.00");
+        assertThat(removal.getReason()).isEqualTo("Pedido errado");
+        assertThat(removal.getActor().getId())
+                .isEqualTo(userRepository.findByEmail(s.waiter).orElseThrow().getId());
+        assertThat(removal.getOccurredAt()).isNotNull();
+        assertThat(itemsRepository.findById(snackItem)).isEmpty();
+
+        // Remoção recusada (valores pagos) não deixa auditoria.
+        payments.registerCash(order.getId(), cash("27.50", "27.50"), s.waiter, null);
+        UUID beerItem = itemOf(order, s.beer);
+        assertApiCode(() -> orderService.deleteItemById(beerItem, "x", s.waiter, null),
+                OrderPaymentService.CODE_PAYMENTS_EXCEED_TOTAL);
+        assertThat(auditRepository.findAllByOrder_IdOrderByOccurredAtAsc(order.getId())).hasSize(3);
     }
 
     @Test

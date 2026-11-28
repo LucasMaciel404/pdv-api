@@ -22,4 +22,8 @@ public interface OrderPaymentRepository extends JpaRepository<OrderPaymentModel,
     @Query("select coalesce(sum(p.amount), 0) from OrderPaymentModel p "
             + "where p.order.id = :orderId and p.status = :status")
     BigDecimal sumAmount(@Param("orderId") UUID orderId, @Param("status") PaymentStatusEnum status);
+
+    @Query("select coalesce(sum(p.amount), 0) from OrderPaymentModel p "
+            + "where p.order.id = :orderId and p.status in :statuses")
+    BigDecimal sumAmountIn(@Param("orderId") UUID orderId, @Param("statuses") java.util.Collection<PaymentStatusEnum> statuses);
 }

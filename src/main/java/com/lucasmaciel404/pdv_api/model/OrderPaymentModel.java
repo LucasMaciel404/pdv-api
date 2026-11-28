@@ -94,4 +94,17 @@ public class OrderPaymentModel {
 
     @Column(name = "rejection_reason", length = 255)
     private String rejectionReason;
+
+    @Column(name = "reported_at")
+    private Instant reportedAt;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "canceled_by")
+    private UserModel canceledBy;
+
+    @Column(name = "canceled_at")
+    private Instant canceledAt;
+
+    @Column(name = "cancel_reason", length = 255)
+    private String cancelReason;
 }
