@@ -2,35 +2,102 @@
 
 ## Situação atual
 
-- O schema de produção foi criado pelo Hibernate (`spring.jpa.hibernate.ddl-auto=update`).
-  Não existe histórico de migrações.
+- Os schemas existentes foram criados pelo Hibernate (`spring.jpa.hibernate.ddl-auto=update`).
+  Nenhum ambiente tem histórico de migrações ainda.
 - O Flyway está instalado, mas **desligado por padrão** (`FLYWAY_ENABLED=false`).
-- `src/main/resources/db/migration/` está vazio de propósito: nenhuma migração
-  será escrita antes de existir uma baseline obtida do banco real.
+- `src/main/resources/db/migration/V1__baseline.sql` reproduz o **schema do
+  PostgreSQL local**, a partir de `database/baseline/local-docker-schema.sql`.
+- O schema de **produção ainda não foi comparado**. A V1 só vale para produção
+  depois que o dump de produção for idêntico ao snapshot local.
 
-> Não ligue `FLYWAY_ENABLED` em produção agora. Com o schema existente e sem a
-> tabela `flyway_schema_history`, o Flyway recusa migrar e a aplicação não sobe.
-> `baseline-on-migrate` fica `false` para que um schema desconhecido nunca seja
-> marcado como versionado automaticamente.
+> Não ligue `FLYWAY_ENABLED` em nenhum banco existente sem antes registrar a
+> baseline. Com o schema existente e sem a tabela `flyway_schema_history`, o
+> Flyway recusa migrar e a aplicação não sobe. `baseline-on-migrate` fica
+> `false` para que um schema desconhecido nunca seja marcado como versionado
+> automaticamente, e a V1 nunca é executada sobre tabelas existentes.
 
-## Estratégia de baseline
+## Arquivos
 
-1. **Obter o schema real de produção** (somente estrutura, sem dados). Veja o
-   passo a passo abaixo.
-2. **Comparar** esse schema com o que as entidades geram. O teste
-   `PdvApiApplicationTests` grava o schema gerado pelas entidades em
-   `target/schema-snapshots/entities-schema.sql`.
-3. **Escrever `V1__baseline.sql`** reproduzindo exatamente o schema de produção,
-   e não o das entidades. As diferenças viram migrações `V2+`, revisadas uma a uma.
-4. **Validar num banco descartável**: aplicar a V1 num PostgreSQL limpo e comparar
-   o resultado com o dump de produção (`pg_dump --schema-only` dos dois deve ser
-   equivalente).
-5. **Registrar a baseline em produção**, com backup antes, usando
-   `flyway baseline -baselineVersion=1` (marca a V1 como já aplicada, sem executá-la).
-6. Só então ligar `FLYWAY_ENABLED=true` e, depois de estabilizar, trocar
-   `ddl-auto=update` por `validate`.
+| Arquivo | O que é |
+|---|---|
+| `database/baseline/local-docker-schema.sql` | Snapshot do PostgreSQL **local** (Docker `pdv-postgres`, 16.15). **Não é o schema de produção.** |
+| `src/main/resources/db/migration/V1__baseline.sql` | O snapshot local sem os metacomandos do `psql`, sem as linhas `SET` e sem a criação do schema `public`. Nenhuma definição foi alterada. |
+| `target/schema-snapshots/entities-schema.sql` | Schema gerado pelas entidades (gerado pelo `PdvApiApplicationTests`, não versionado). |
 
-Os passos 5 e 6 alteram produção e exigem aprovação explícita.
+## Diferenças conhecidas: banco × entidades
+
+Mantidas de propósito na V1 (decisão registrada; as entidades não foram alteradas):
+
+- `establishments.default_service_fee_percentage DEFAULT 0.00`
+- `tables.active DEFAULT true`
+- ordem física das colunas de `establishments`, `orders` e `tables`
+
+O Hibernate não valida defaults nem a ordem das colunas, então elas não
+impedem `ddl-auto=validate` (verificado em `BaselineHibernateValidateTest`).
+
+## Como a V1 é validada (Testcontainers, PostgreSQL 16.15)
+
+- `LocalBaselineSchemaTest`: aplica a V1 num banco vazio e compara o catálogo
+  do PostgreSQL (colunas, tipos, nulidade, defaults, ordem das colunas,
+  constraints, índices e demais objetos) com o snapshot local restaurado.
+  Exige igualdade exata. Também ensaia o `flyway baseline` num banco que já
+  tem tabelas e dados.
+- `BaselineHibernateValidateTest`: sobe a aplicação com o schema criado só pela
+  V1 e `ddl-auto=validate`.
+
+Para atualizar o snapshot local, gere o dump de novo (comando no cabeçalho do
+arquivo) e rode os testes: qualquer divergência da V1 aparece como falha.
+
+## Baseline do banco local existente (preservando os dados)
+
+**Não executado ainda.** Requer aprovação no momento da execução.
+
+1. **Backup completo** (estrutura e dados):
+
+   ```bash
+   docker exec pdv-postgres pg_dump -U postgres -d pdv -Fc -f /tmp/pdv-backup.dump
+   docker cp pdv-postgres:/tmp/pdv-backup.dump ./pdv-backup.dump
+   ```
+
+2. **Validar a restauração** num banco separado, sem tocar no `pdv`:
+
+   ```bash
+   docker exec pdv-postgres createdb -U postgres pdv_restore_check
+   docker exec pdv-postgres pg_restore -U postgres -d pdv_restore_check --no-owner /tmp/pdv-backup.dump
+   ```
+
+   Conferir que as tabelas e as quantidades de linhas batem com o `pdv` e só
+   então remover o banco de conferência (`dropdb -U postgres pdv_restore_check`).
+
+3. **Conferir que o schema local continua igual ao snapshot** (gerar o dump de
+   novo e rodar `LocalBaselineSchemaTest`).
+
+4. **Registrar a baseline** (marca a V1 como aplicada, sem executá-la e sem
+   alterar tabelas ou dados), com a aplicação parada:
+
+   ```bash
+   # Docker Desktop (Windows/macOS): o host é alcançado por host.docker.internal
+   docker run --rm flyway/flyway:11.14.1 \
+     -url=jdbc:postgresql://host.docker.internal:5432/pdv -user=postgres -password=postgres \
+     -baselineVersion=1 -baselineDescription="baseline do banco local existente" \
+     baseline
+   ```
+
+5. Ligar `FLYWAY_ENABLED=true` só no ambiente local. `ddl-auto` continua
+   `update` até todos os ambientes estarem com o Flyway estável.
+
+Rollback: restaurar `pdv-backup.dump` ou remover a linha de baseline de
+`flyway_schema_history` (a tabela é a única coisa criada pelo passo 4).
+
+## Produção
+
+1. Obter o dump de produção (abaixo).
+2. Comparar com o snapshot local pelo mesmo método dos testes.
+3. Se forem idênticos, a mesma V1 serve para produção. Se forem diferentes,
+   **a V1 passa a ser a de produção**, e o banco local é ajustado a ela.
+4. Registrar a baseline em produção (com backup) e ligar o Flyway.
+
+Os passos 3 e 4 alteram o histórico de produção e exigem aprovação explícita.
 
 ## Como gerar o dump de produção
 

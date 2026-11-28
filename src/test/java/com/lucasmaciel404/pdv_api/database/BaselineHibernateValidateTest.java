@@ -1,0 +1,76 @@
+package com.lucasmaciel404.pdv_api.database;
+
+import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.MigrationInfo;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Sobe a aplicação inteira com o schema criado SOMENTE pela V1__baseline e
+ * com {@code ddl-auto=validate}: o Hibernate não cria nem altera nada, apenas
+ * confere que todas as entidades são compatíveis com a baseline. Se alguma
+ * tabela, coluna ou tipo divergir, o contexto não sobe e o teste falha.
+ *
+ * Os valores aqui valem só para este teste. Em produção o Flyway continua
+ * desligado (FLYWAY_ENABLED=false) e ddl-auto continua update.
+ */
+@SpringBootTest(properties = {
+        "spring.flyway.enabled=true",
+        "spring.jpa.hibernate.ddl-auto=validate",
+        "jwt.secret=test-secret-with-at-least-256-bits-0123456789abcdef",
+        "jwt.expiration=3600000",
+        "stripe.secret-key=sk_test_dummy",
+        "stripe.webhook-secret=whsec_dummy",
+        "resend.api.key=re_dummy"
+})
+@Testcontainers(disabledWithoutDocker = true)
+class BaselineHibernateValidateTest {
+
+    @Container
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer(TestPostgres.IMAGE);
+
+    @DynamicPropertySource
+    static void datasource(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
+        registry.add("spring.datasource.username", POSTGRES::getUsername);
+        registry.add("spring.datasource.password", POSTGRES::getPassword);
+    }
+
+    @Autowired
+    private Flyway flyway;
+
+    @Value("${spring.jpa.hibernate.ddl-auto}")
+    private String ddlAuto;
+
+    @Test
+    void hibernateValidatesEveryEntityAgainstTheBaselineSchema() throws Exception {
+        assertThat(ddlAuto).isEqualTo("validate");
+
+        // O schema é exatamente o da V1: o validate não acrescentou nada.
+        assertThat(SchemaCatalog.snapshot(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
+                .stream().filter(line -> line.startsWith("column-order|")))
+                .hasSize(10);
+    }
+
+    @Test
+    void flywayAppliedOnlyTheBaselineFromTheProductionLocation() {
+        assertThat(flyway.getConfiguration().getLocations())
+                .extracting(Object::toString)
+                .containsExactly("classpath:db/migration");
+        assertThat(flyway.getConfiguration().isBaselineOnMigrate()).isFalse();
+
+        assertThat(flyway.info().applied())
+                .extracting(MigrationInfo::getScript)
+                .containsExactly("V1__baseline.sql");
+        assertThat(flyway.info().pending()).isEmpty();
+    }
+}

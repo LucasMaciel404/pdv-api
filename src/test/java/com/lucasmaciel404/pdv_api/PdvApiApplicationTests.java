@@ -5,6 +5,7 @@ import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.ApplicationContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.Container.ExecResult;
@@ -28,11 +29,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Sobe a aplicação inteira contra um PostgreSQL descartável.
  *
  * As credenciais externas (JWT, Stripe, Resend) recebem valores de teste; nada
- * é chamado fora do container. O Flyway é ligado aqui apenas para provar que
- * está integrado: em produção ele continua desligado (FLYWAY_ENABLED=false).
+ * é chamado fora do container.
+ *
+ * Roda como produção roda hoje: Flyway desligado (FLYWAY_ENABLED=false) e
+ * ddl-auto=update. Por isso o schema exportado aqui é o gerado pelas
+ * entidades. A integração do Flyway com a baseline é verificada em
+ * BaselineHibernateValidateTest.
  */
 @SpringBootTest(properties = {
-        "spring.flyway.enabled=true",
         "jwt.secret=test-secret-with-at-least-256-bits-0123456789abcdef",
         "jwt.expiration=3600000",
         "stripe.secret-key=sk_test_dummy",
@@ -59,7 +63,7 @@ class PdvApiApplicationTests {
     private DataSource dataSource;
 
     @Autowired
-    private Flyway flyway;
+    private ApplicationContext context;
 
     @Test
     void contextLoadsAndConnectsToTheTestDatabase() throws Exception {
@@ -72,15 +76,10 @@ class PdvApiApplicationTests {
     }
 
     @Test
-    void flywayIsWiredWithTheProductionLocationAndHasNoMigrationsYet() {
-        assertThat(flyway.getConfiguration().getLocations())
-                .extracting(Object::toString)
-                .containsExactly("classpath:db/migration");
-        assertThat(flyway.getConfiguration().isBaselineOnMigrate()).isFalse();
-
-        // Nenhuma migração existe até a baseline ser escrita a partir de produção.
-        assertThat(flyway.info().applied()).isEmpty();
-        assertThat(flyway.info().pending()).isEmpty();
+    void flywayStaysDisabledByDefault() {
+        // Sem FLYWAY_ENABLED, nenhuma migração roda: a V1 nunca é executada
+        // contra o banco existente por acidente.
+        assertThat(context.getBeanNamesForType(Flyway.class)).isEmpty();
     }
 
     /**
