@@ -1,309 +1,101 @@
-# PDV Restaurante / Bar — API
+<div align="center">
 
-API REST desenvolvida com Spring Boot para um sistema de PDV voltado a restaurantes e bares. A aplicação permite autenticar usuários, administrar estabelecimentos e produtos, identificar mesas por cartões NFC e registrar pedidos. O projeto também possui assinatura do sistema com Stripe, recuperação de senha por e-mail e proteção distribuída do login com Redis.
+# 🍻 CardOrder — API
 
-## Sumário
+**Backend do PDV para bares e restaurantes baseado em comandas com cartão NFC**
 
-- [Visão geral](#visão-geral)
-- [Status das funcionalidades](#status-das-funcionalidades)
-- [Tecnologias](#tecnologias)
-- [Conceitos aplicados](#conceitos-aplicados)
-- [Arquitetura resumida](#arquitetura-resumida)
-- [Modelo de dados do MVP](#modelo-de-dados-do-mvp)
-- [Endpoints principais](#endpoints-principais)
-- [Fluxo de uso](#fluxo-de-uso)
-- [Segurança e rate limiting](#segurança-e-rate-limiting)
-- [Configuração do ambiente](#configuração-do-ambiente)
-- [Como executar](#como-executar)
-- [Roadmap](#roadmap)
+![Java](https://img.shields.io/badge/Java-25-orange?logo=openjdk)
+![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.0.2-6DB33F?logo=springboot&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-336791?logo=postgresql&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-7.4-DC382D?logo=redis&logoColor=white)
+![Flyway](https://img.shields.io/badge/Flyway-migrations-CC0200?logo=flyway&logoColor=white)
+![Stripe](https://img.shields.io/badge/Stripe-assinaturas-635BFF?logo=stripe&logoColor=white)
 
-## Visão geral
+</div>
 
-O projeto foi criado para centralizar operações essenciais de um restaurante ou bar em uma API preparada para integração com aplicações web e mobile.
+---
 
-No fluxo principal, o garçom autentica-se, lê o cartão NFC associado à mesa, consulta os produtos disponíveis e adiciona itens ao pedido em aberto. O preço unitário é registrado no momento da inclusão do item, preservando o valor praticado naquele pedido mesmo que o produto seja alterado posteriormente.
+## 📌 Resumo
 
-## Status das funcionalidades
+O **CardOrder** é um PDV em que **cada cartão NFC é uma comanda**: o garçom aproxima o cartão, lança os itens e a conta é paga em dinheiro ou por aproximação (InfiniteTap), tudo controlado por esta API.
 
-### Implementado
+O Backend é a **fonte única da verdade**. Preços, taxa de serviço, totais, saldo, troco, permissões, estado das comandas, confirmação de pagamentos e validade da assinatura são decididos aqui. O app mobile (`pdv-mobile-application`, Expo/React Native) apenas reflete a API.
 
-- API REST com Java e Spring Boot 4.0.2.
-- Autenticação stateless com Spring Security e JWT.
-- Hash de senhas com BCrypt.
-- Persistência com PostgreSQL, JPA e Hibernate.
-- Cadastro e autenticação de usuários.
-- Recuperação de senha com token temporário e envio de e-mail pelo Resend.
-- Documentação interativa com Swagger/OpenAPI e autenticação Bearer.
-- Gerenciamento de estabelecimentos, produtos, cartões NFC, mesas e pedidos.
-- Associação de cartão NFC à mesa.
-- Inclusão de produtos e quantidades em pedidos.
-- Integração com Stripe para assinatura, Checkout, portal do cliente e webhooks.
-- Rate limit distribuído no login usando Redis.
-- Resposta `HTTP 429 Too Many Requests` com cabeçalho `Retry-After`.
-- PostgreSQL e Redis configurados com Docker Compose.
-- Configurações sensíveis carregadas por variáveis de ambiente.
+### O que a API faz
 
-### Em evolução
-
-- Ampliação da cobertura de testes automatizados.
-- Padronização global das respostas de erro.
-- Revisão e expansão da documentação de todos os contratos da API.
-- Preparação da infraestrutura para implantação atrás de proxy reverso ou balanceador de carga.
-- Evolução das regras de autorização por perfil e estabelecimento.
-
-### Planejado
-
-- Fechamento de mesa e pagamento da conta do consumidor.
-- Relatórios operacionais e financeiros.
-- Controle de caixa.
-- Impressão ou encaminhamento de pedidos para cozinha e bar.
-- Notificações e processamento assíncrono de eventos.
-- Métricas, logs estruturados e observabilidade.
-- Pipeline de CI/CD.
-- Escalabilidade horizontal com múltiplas instâncias da API.
-
-> O pagamento da conta do restaurante permanece no roadmap. A integração atual com Stripe é usada para gerenciar a assinatura do estabelecimento no sistema.
-
-## Tecnologias
-
-| Área | Tecnologia |
+| Área | Destaques |
 | --- | --- |
-| Linguagem | Java |
-| Framework | Spring Boot 4.0.2 |
-| Segurança | Spring Security, JWT e BCrypt |
-| Persistência | Spring Data JPA e Hibernate |
-| Banco principal | PostgreSQL 16 |
-| Dados temporários | Redis 7.4 |
-| Pagamentos e assinaturas | Stripe |
-| E-mail transacional | Resend |
-| Documentação | Swagger / OpenAPI |
-| Infraestrutura local | Docker e Docker Compose |
-| Build | Maven / Maven Wrapper |
+| 🔐 **Acesso** | JWT stateless, BCrypt, rate limit do login no Redis (429 + `Retry-After`), erros padronizados |
+| 🏢 **Multiestabelecimento** | Usuário em vários estabelecimentos, papéis `OWNER` e `WAITER` por vínculo, cabeçalho `X-Establishment-Id` |
+| 🧾 **Comandas** | Cartão NFC = comanda, uma comanda aberta por mesa e por cartão, preço congelado na inclusão do item |
+| 💵 **Pagamentos** | Parciais e combinados, dinheiro com troco calculado no servidor, fechamento só com saldo zero |
+| 📲 **InfiniteTap** | Início, retorno do app, conciliação manual pelo OWNER, reserva de saldo, auditoria completa |
+| 🔒 **Dados sensíveis** | CPF/CNPJ da conta InfinitePay criptografados com AES-256-GCM, sempre mascarados nas respostas |
+| 💳 **Assinatura** | Stripe por estabelecimento, carência de 7 dias em atraso, modo restrito sem bloquear o atendimento em andamento |
 
-## Conceitos aplicados
+> 📘 O contrato completo de pagamentos e InfiniteTap, com exemplos e códigos de erro, está em [`docs/payments-api.md`](docs/payments-api.md).
 
-- Arquitetura em camadas, com separação entre controllers, services, repositories, entidades, DTOs, mappers, configurações e componentes de segurança.
-- API REST e comunicação por JSON.
-- Autenticação stateless com token Bearer.
-- Controle de acesso por rotas protegidas e públicas.
-- DTOs para separar os contratos HTTP das entidades persistidas.
-- Injeção de dependências pelo Spring.
-- Relacionamentos e integridade referencial no PostgreSQL.
-- Registro do preço unitário no pedido para preservar o histórico comercial.
-- Processamento de webhooks do Stripe.
-- Tokens temporários para recuperação de senha.
-- Rate limiting distribuído com contador compartilhado no Redis.
-- Operação atômica no Redis para evitar condições de corrida entre requisições simultâneas.
-- Expiração automática de chaves com TTL.
-- Configuração externa por variáveis de ambiente.
-- Containers e volumes persistentes no ambiente de desenvolvimento.
+---
 
-## Arquitetura resumida
+## 🧰 Tecnologias
+
+| Camada | Tecnologia |
+| --- | --- |
+| Linguagem | Java 25 |
+| Framework | Spring Boot 4.0.2 (Web, Security, Data JPA, Validation) |
+| Autenticação | JWT (jjwt 0.11.5, HS256) + BCrypt |
+| Banco | PostgreSQL 16 + Hibernate |
+| Migrations | Flyway |
+| Cache / rate limit | Redis 7.4 (script Lua atômico) |
+| Assinaturas | Stripe (`stripe-java`) |
+| E-mail | Resend |
+| Documentação | springdoc / Swagger UI |
+| Testes | JUnit 5, Mockito, Testcontainers (PostgreSQL 16.15) |
+| Build | Maven Wrapper |
+
+---
+
+## 🏗️ Arquitetura
 
 ```mermaid
-flowchart TD
-    APP["Aplicação web ou mobile"] --> API["API Spring Boot"]
-    API --> PG["PostgreSQL"]
-    API --> REDIS["Redis"]
-    API --> STRIPE["Stripe"]
-    API --> RESEND["Resend"]
+flowchart LR
+    MOBILE["📱 App mobile"] -->|JWT| API["☕ API Spring Boot"]
+    API --> PG[("🐘 PostgreSQL")]
+    API --> REDIS[("⚡ Redis")]
+    API <-->|checkout, portal, webhooks| STRIPE["💳 Stripe"]
+    API --> RESEND["✉️ Resend"]
+    MOBILE -.->|Deep Link| TAP["📲 App InfinitePay"]
 ```
 
-- O PostgreSQL armazena os dados permanentes do negócio.
-- O Redis mantém contadores temporários usados pelo rate limit.
-- O Stripe gerencia assinaturas e eventos de pagamento da plataforma.
-- O Resend realiza o envio dos e-mails de recuperação de senha.
+O código segue camadas em `com.lucasmaciel404.pdv_api`:
 
-## Modelo de dados do MVP
-
-O modelo abaixo representa as entidades centrais do fluxo de atendimento. A implementação pode incluir campos auxiliares, entidades de autenticação, estabelecimentos, assinaturas e tokens que não estão detalhados neste resumo.
-
-### `cards`
-
-| Campo | Definição |
-| --- | --- |
-| `id` | UUID, chave primária |
-| `uid` | Identificador NFC único e obrigatório |
-| `active` | Indica se o cartão está ativo |
-| `created_at` | Data de criação |
-
-Um cartão pode estar associado a, no máximo, uma mesa por vez.
-
-### `tables`
-
-| Campo | Definição |
-| --- | --- |
-| `id` | UUID, chave primária |
-| `number` | Número obrigatório da mesa |
-| `card_id` | Referência única e opcional ao cartão |
-| `status` | Estado da mesa |
-| `created_at` | Data de criação |
-
-Uma mesa pode possuir um cartão e vários pedidos ao longo do tempo.
-
-### `products`
-
-| Campo | Definição |
-| --- | --- |
-| `id` | UUID, chave primária |
-| `name` | Nome obrigatório do produto |
-| `price` | Preço com precisão decimal |
-| `active` | Indica se o produto está disponível |
-| `created_at` | Data de criação |
-
-### `orders`
-
-| Campo | Definição |
-| --- | --- |
-| `id` | UUID, chave primária |
-| `table_id` | Referência obrigatória à mesa |
-| `status` | Estado do pedido |
-| `created_at` | Data de criação |
-
-Uma mesa pode possuir somente um pedido aberto por vez.
-
-### `order_items`
-
-| Campo | Definição |
-| --- | --- |
-| `id` | UUID, chave primária |
-| `order_id` | Referência obrigatória ao pedido |
-| `product_id` | Referência obrigatória ao produto |
-| `quantity` | Quantidade obrigatória |
-| `unit_price` | Preço registrado no momento da inclusão |
-
-### `users`
-
-| Campo | Definição |
-| --- | --- |
-| `id` | UUID, chave primária |
-| `name` | Nome obrigatório |
-| `email` | E-mail único e obrigatório |
-| `password` | Hash da senha |
-| `role` | Perfil de acesso |
-| `active` | Indica se o usuário está ativo |
-
-## Endpoints principais
-
-> A documentação Swagger da aplicação deve ser considerada a referência atual para parâmetros, corpos e respostas de cada rota.
-
-### Autenticação
-
-| Método | Endpoint | Descrição |
-| --- | --- | --- |
-| `POST` | `/auth/register` | Cadastra um usuário |
-| `POST` | `/auth/login` | Autentica o usuário e retorna um JWT |
-| `POST` | `/auth/forgot-password` | Solicita a recuperação de senha |
-| `POST` | `/auth/reset-password` | Redefine a senha usando um token válido |
-
-### Mesas e NFC
-
-| Método | Endpoint | Descrição |
-| --- | --- | --- |
-| `GET` | `/tables/by-card/{cardUid}` | Localiza a mesa pelo NFC e retorna o pedido aberto, quando existente |
-
-### Produtos
-
-| Método | Endpoint | Descrição |
-| --- | --- | --- |
-| `GET` | `/products` | Lista os produtos ativos |
-
-### Pedidos
-
-| Método | Endpoint | Descrição |
-| --- | --- | --- |
-| `POST` | `/orders` | Cria um pedido aberto para uma mesa |
-| `GET` | `/orders/{orderId}` | Consulta o pedido e seus itens |
-| `POST` | `/orders/{orderId}/items` | Adiciona um produto e sua quantidade ao pedido |
-| `PUT` | `/orders/{orderId}/items/{itemId}` | Atualiza a quantidade de um item |
-| `DELETE` | `/orders/{orderId}/items/{itemId}` | Remove um item do pedido |
-
-Além dessas rotas, a API contém operações relacionadas a estabelecimentos, cartões, integração com Stripe e webhooks. Consulte o Swagger para conferir os contratos expostos pela versão em execução.
-
-## Fluxo de uso
-
-1. O usuário realiza o login e recebe um token JWT.
-2. A aplicação envia o token Bearer nas rotas protegidas.
-3. O garçom lê o cartão NFC associado à mesa.
-4. A API retorna a mesa e seu pedido aberto, quando existente.
-5. O garçom consulta os produtos disponíveis.
-6. Os itens e suas quantidades são adicionados ao pedido.
-7. O pedido permanece aberto durante o atendimento.
-
-O fechamento da conta do consumidor e os relatórios financeiros fazem parte do roadmap.
-
-## Segurança e rate limiting
-
-### Autenticação
-
-- A API utiliza JWT e não mantém sessão HTTP no servidor.
-- As senhas são armazenadas como hash BCrypt.
-- Rotas privadas exigem o envio do token no cabeçalho:
-
-```http
-Authorization: Bearer <token>
+```text
+controller/   rotas REST
+service/      regras de negócio e verificações de acesso
+repository/   Spring Data JPA
+model/        entidades
+dto/          contratos de entrada e saída (records)
+security/     JWT, rate limit, contexto do estabelecimento
+config/       segurança, Stripe, Resend, OpenAPI
 ```
 
-### Proteção do login
+---
 
-O endpoint `POST /auth/login` possui rate limit distribuído por endereço IP:
+## ✅ Pré-requisitos
 
-- Limite padrão: 5 tentativas.
-- Janela padrão: 60 segundos.
-- Estado compartilhado no Redis.
-- Expiração automática do contador.
-- Resposta `429 Too Many Requests` quando o limite é excedido.
-- Cabeçalho `Retry-After` com o tempo restante para uma nova tentativa.
-- Cabeçalho `X-RateLimit-Remaining` com a quantidade de tentativas disponíveis.
+| Ferramenta | Para quê |
+| --- | --- |
+| **JDK 25** | compilar e executar a API |
+| **Docker** + Docker Compose | PostgreSQL e Redis locais; também é usado pelos testes (Testcontainers) |
+| **Git** | clonar o repositório |
+| Conta **Stripe** (modo teste) | chaves de API e do webhook de assinatura |
+| Conta **Resend** | envio do e-mail de recuperação de senha |
 
-Exemplo de resposta:
+> 💡 O Maven não precisa ser instalado: o projeto usa o Maven Wrapper (`mvnw` / `mvnw.cmd`).
 
-```json
-{
-  "status": 429,
-  "error": "Too Many Requests",
-  "message": "Muitas tentativas de login. Tente novamente em 42 segundos."
-}
-```
+---
 
-Se o Redis ficar indisponível, o filtro registra o erro e permite que o login continue. Essa estratégia de *fail-open* preserva a disponibilidade do PDV, mas deixa o endpoint temporariamente sem rate limit.
-
-### Proxy reverso e balanceador de carga
-
-Atualmente, o rate limit identifica o cliente com `request.getRemoteAddr()`.
-
-O cabeçalho `X-Forwarded-For` não deve ser lido diretamente, pois pode ser falsificado por um cliente. Quando a API for implantada atrás de um proxy reverso ou balanceador confiável, será necessário configurar o Spring Boot e a infraestrutura para processar cabeçalhos encaminhados somente por proxies conhecidos.
-
-Essa configuração fará parte da preparação para escalabilidade horizontal.
-
-## Configuração do ambiente
-
-As credenciais e chaves não devem ser adicionadas ao repositório. Configure-as por variáveis de ambiente conforme as propriedades utilizadas pela aplicação.
-
-| Variável | Finalidade | Exemplo local |
-| --- | --- | --- |
-| `DB_URL` | URL JDBC do PostgreSQL | `jdbc:postgresql://localhost:5432/pdv` |
-| `DB_USERNAME` | Usuário do PostgreSQL | `postgres` |
-| `DB_PASSWORD` | Senha do PostgreSQL | `postgres` |
-| `REDIS_HOST` | Host do Redis | `localhost` |
-| `REDIS_PORT` | Porta do Redis | `6379` |
-| `JWT_SECRET` | Chave de assinatura do JWT | Não versionar |
-| `JWT_EXPIRATION` | Duração do token JWT | Definida pela aplicação |
-| `STRIPE_SECRET` | Chave privada da Stripe | Não versionar |
-| `WEBHOOK_STRIPE_SECRET` | Assinatura do webhook Stripe | Não versionar |
-| `RESEND_API_KEY` | Chave da API de e-mail | Não versionar |
-| `LOGIN_RATE_LIMIT_MAX_ATTEMPTS` | Máximo de tentativas de login | `5` |
-| `LOGIN_RATE_LIMIT_WINDOW_SECONDS` | Janela do rate limit em segundos | `60` |
-
-> Confirme os nomes exatos no `application.properties` ou no ambiente de implantação antes de publicar. Nunca inclua valores reais de segredos no README.
-
-## Como executar
-
-### Pré-requisitos
-
-- Java compatível com o projeto.
-- Docker e Docker Compose.
-- Git.
+## 🚀 Como iniciar a aplicação
 
 ### 1. Clone o repositório
 
@@ -312,102 +104,270 @@ git clone https://github.com/LucasMaciel404/pdv-api.git
 cd pdv-api
 ```
 
-### 2. Inicie PostgreSQL e Redis
+### 2. Suba o PostgreSQL e o Redis
 
 ```bash
 docker compose up -d
-```
-
-Verifique os containers:
-
-```bash
 docker compose ps
 ```
 
-Teste o Redis:
+| Serviço | Container | Porta |
+| --- | --- | --- |
+| PostgreSQL 16 (banco `pdv`, usuário e senha `postgres`) | `pdv-postgres` | `5432` |
+| Redis 7.4 | `pdv-redis` | `6379` |
 
-```bash
-docker exec -it pdv-redis redis-cli ping
+### 3. Gere a chave de criptografia de documentos
+
+A chave protege os CPF/CNPJ das contas InfinitePay. Ela **nunca** vai para o Git, o `application.properties`, o banco ou as migrations.
+
+No PowerShell (Windows):
+
+```powershell
+$bytes = New-Object byte[] 32
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+$rng.GetBytes($bytes)
+[Convert]::ToBase64String($bytes)
+$rng.Dispose()
 ```
-
-Resposta esperada:
-
-```text
-PONG
-```
-
-### 3. Configure as variáveis de ambiente
-
-Defina as variáveis necessárias no terminal, na IDE ou no provedor de hospedagem. Para desenvolvimento local, PostgreSQL e Redis ficam disponíveis nas portas `5432` e `6379`.
-
-### 4. Compile e teste
 
 No Linux ou macOS:
 
 ```bash
-./mvnw clean test
+openssl rand -base64 32
 ```
 
-No Windows:
+> 🔑 Guarde o valor em um gerenciador de senhas. Sem ele, documentos já criptografados não podem ser lidos.
+
+### 4. Configure as variáveis de ambiente
+
+Defina as variáveis na sua IDE (no IntelliJ: **Run → Edit Configurations → Environment variables**), no terminal ou no provedor de hospedagem.
+
+#### Obrigatórias
+
+| Variável | Finalidade | Exemplo local |
+| --- | --- | --- |
+| `DB_URL` | URL JDBC do PostgreSQL | `jdbc:postgresql://localhost:5432/pdv` |
+| `DB_USERNAME` | Usuário do banco | `postgres` |
+| `DB_PASSWORD` | Senha do banco | `postgres` |
+| `JWT_SECRET` | Segredo de assinatura do JWT (mínimo de 256 bits) | 🔒 não versionar |
+| `JWT_EXPIRATION` | Validade do token, em milissegundos | `86400000` |
+| `STRIPE_SECRET` | Chave secreta da Stripe | 🔒 `sk_test_...` |
+| `WEBHOOK_STRIPE_SECRET` | Segredo do webhook da Stripe | 🔒 `whsec_...` |
+| `RESEND_API_KEY` | Chave da API do Resend | 🔒 `re_...` |
+
+#### Recomendadas
+
+| Variável | Finalidade | Padrão |
+| --- | --- | --- |
+| `FLYWAY_ENABLED` | Aplica as migrations na inicialização | `false` |
+| `DOCUMENT_ENCRYPTION_KEYS` | Chaves AES-256 no formato `v1:<base64>` (várias separadas por vírgula) | vazio |
+| `DOCUMENT_ENCRYPTION_ACTIVE_KEY` | Versão usada para criptografar | vazio |
+| `STRIPE_PLANS` | Planos permitidos no checkout: `MONTHLY:price_...,YEARLY:price_...` | vazio (nenhum plano) |
+
+#### Opcionais
+
+| Variável | Finalidade | Padrão |
+| --- | --- | --- |
+| `REDIS_HOST` / `REDIS_PORT` | Endereço do Redis | `localhost` / `6379` |
+| `PORT` | Porta HTTP da API | `8080` |
+| `LOGIN_RATE_LIMIT_MAX_ATTEMPTS` | Tentativas de login por janela | `5` |
+| `LOGIN_RATE_LIMIT_WINDOW_SECONDS` | Janela do rate limit, em segundos | `60` |
+| `DOCUMENT_ENCRYPTION_MIGRATE_ON_STARTUP` | Recriptografa documentos com a chave ativa (rotação) | `false` |
+| `STRIPE_LEGACY_SYNC_ON_STARTUP` | Sincroniza com a Stripe assinaturas migradas ainda não confirmadas | `false` |
+
+> ⚠️ Sem `DOCUMENT_ENCRYPTION_KEYS`, a API sobe normalmente, mas a configuração da conta InfinitePay e o início de pagamentos Tap respondem `503 DOCUMENT_ENCRYPTION_UNAVAILABLE`. Uma chave malformada impede a inicialização.
+>
+> ⚠️ Sem `STRIPE_PLANS`, todo checkout de assinatura é recusado.
+
+### 5. Prepare o banco (Flyway)
+
+O schema é versionado em `src/main/resources/db/migration` (V1 a V9).
+
+- **Banco novo:** inicie com `FLYWAY_ENABLED=true`. O Flyway cria tudo a partir da V1.
+- **Banco existente sem histórico do Flyway:** registre o baseline antes, conforme [`database/README.md`](database/README.md).
+
+> 🛡️ Antes de aplicar migrations em um banco com dados, faça um backup (`pg_dump -Fc`) e teste a restauração.
+
+### 6. Execute os testes
+
+Os testes de integração sobem um PostgreSQL 16.15 descartável com Testcontainers, então o **Docker precisa estar rodando**.
 
 ```powershell
-.\mvnw.cmd clean test
+.\mvnw.cmd test        # Windows
 ```
-
-### 5. Execute a API
-
-No Linux ou macOS:
 
 ```bash
-./mvnw spring-boot:run
+./mvnw test            # Linux / macOS
 ```
 
-No Windows:
+### 7. Inicie a API
 
 ```powershell
-.\mvnw.cmd spring-boot:run
+.\mvnw.cmd spring-boot:run   # Windows
 ```
 
-A API ficará disponível, por padrão, em:
+```bash
+./mvnw spring-boot:run       # Linux / macOS
+```
+
+Ou, no IntelliJ, execute a configuração **pdv-api**.
+
+| Recurso | Endereço |
+| --- | --- |
+| API | `http://localhost:8080` |
+| Swagger UI | `http://localhost:8080/swagger-ui/index.html` |
+| OpenAPI (JSON) | `http://localhost:8080/v3/api-docs` |
+
+Na inicialização, confira no log:
 
 ```text
-http://localhost:8080
+Current version of schema "public": 9
+Schema "public" is up to date. No migration necessary.
+Started PdvApiApplication in ... seconds
 ```
 
-A interface do Swagger normalmente estará disponível em:
+> 💡 Para validar o schema sem que o Hibernate altere nada, use `SPRING_JPA_HIBERNATE_DDL_AUTO=validate`.
 
-```text
-http://localhost:8080/swagger-ui/index.html
+---
+
+## 🔑 Permissões
+
+O JWT carrega apenas o e-mail. O papel é resolvido no servidor, pelo vínculo do usuário com cada estabelecimento.
+
+| Operação | OWNER | WAITER |
+| --- | :---: | :---: |
+| Abrir comanda e lançar itens | ✅ | ✅ |
+| Remover itens de comanda aberta | ✅ | ✅ |
+| Receber em dinheiro | ✅ | ✅ |
+| Consultar o resumo financeiro | ✅ completo | ✅ só totais e dinheiro |
+| Todas as etapas do InfiniteTap | ✅ | ❌ |
+| Dispensar a taxa de serviço | ✅ | ❌ |
+| Cadastro de produtos, mesas e cartões | ✅ | ❌ |
+| Conta InfinitePay do estabelecimento | ✅ | ❌ |
+| Assinatura e cobrança | ✅ | ❌ |
+
+---
+
+## 🧭 Rotas principais
+
+> A referência completa e atualizada é o **Swagger**. Abaixo, um mapa das áreas.
+
+| Base | Assunto |
+| --- | --- |
+| `/auth` | cadastro, login, recuperação de senha |
+| `/me` | usuário logado, vínculos e estado da assinatura de cada estabelecimento |
+| `/establishments` | estabelecimentos e vínculos |
+| `/establishment-join-requests` | pedidos de entrada como garçom |
+| `/establishments/{id}/subscription` | sincronização da assinatura com a Stripe |
+| `/establishments/{id}/infinitepay-config` | conta InfinitePay do estabelecimento |
+| `/products`, `/tables`, `/card` | catálogo, mesas e cartões NFC |
+| `/order` | comandas e itens |
+| `/order/{id}/payments` | resumo financeiro, dinheiro, InfiniteTap e conciliação |
+| `/dashboard` | indicadores do estabelecimento |
+| `/stripe` | checkout, portal do cliente e webhook |
+
+### Erros
+
+Todas as falhas seguem o mesmo formato:
+
+```json
+{
+  "status": 409,
+  "code": "BALANCE_DUE",
+  "message": "A comanda ainda tem saldo a pagar (R$ 17,50).",
+  "path": "/order/close/8b1c...",
+  "timestamp": "2026-11-28T16:00:00Z",
+  "fields": []
+}
 ```
 
-## Roadmap
+| Status | Quando |
+| --- | --- |
+| `400` | validação (`VALIDATION_ERROR`) ou regra de entrada |
+| `401` | token ausente, inválido ou expirado |
+| `403` | sem permissão, usuário inativo ou assinatura restrita |
+| `404` | recurso inexistente ou de outro estabelecimento |
+| `409` | conflito de estado (saldo, mesa ocupada, pagamento pendente...) |
+| `422` | retorno do InfiniteTap com `order_id` divergente |
+| `429` | excesso de tentativas de login |
+| `503` | criptografia de documentos não configurada |
 
-### Curto prazo
+---
 
-- [ ] Revisar no Swagger todos os endpoints documentados neste README.
-- [ ] Criar testes do rate limit e dos fluxos de autenticação.
-- [ ] Padronizar respostas de erro.
-- [ ] Ampliar validações dos DTOs.
-- [ ] Documentar exemplos de requisições e respostas.
+## 💵 Fluxo de atendimento
 
-### Médio prazo
+```mermaid
+sequenceDiagram
+    participant G as Garçom / Dono
+    participant API as CardOrder API
+    participant IP as App InfinitePay
 
-- [ ] Implementar fechamento de mesa.
-- [ ] Implementar pagamento da conta do consumidor.
-- [ ] Adicionar controle de caixa.
-- [ ] Criar relatórios operacionais e financeiros.
-- [ ] Implementar impressão ou encaminhamento de pedidos.
-- [ ] Adicionar logs estruturados e métricas.
+    G->>API: lê o cartão NFC e abre a comanda
+    G->>API: lança itens (preço vem do produto)
+    G->>API: consulta o saldo
+    alt Dinheiro
+        G->>API: registra valor recebido
+        API-->>G: troco calculado, pagamento CONFIRMED
+    else InfiniteTap (só OWNER)
+        G->>API: inicia a tentativa (reserva o saldo)
+        API-->>G: dados do Deep Link
+        G->>IP: abre o app e cobra
+        IP-->>G: retorno (NSU, autorização...)
+        G->>API: envia o retorno → DEVICE_REPORTED
+        G->>API: confere o extrato e confirma → CONFIRMED
+    end
+    G->>API: fecha a comanda (só com saldo zero)
+```
 
-### Infraestrutura e escala
+- **Somente pagamentos `CONFIRMED` quitam o saldo.** O retorno do app InfinitePay nunca confirma nada sozinho.
+- Valores pendentes ficam reservados para evitar cobrança duplicada. Recusar ou cancelar libera a reserva.
+- Remoção de itens, dispensa da taxa e cada etapa do Tap ficam registradas na auditoria.
 
-- [ ] Configurar um ambiente de produção.
-- [ ] Configurar proxy reverso ou balanceador de carga.
-- [ ] Confiar em cabeçalhos encaminhados apenas por proxies conhecidos.
-- [ ] Executar múltiplas instâncias da API com rate limit compartilhado no Redis.
-- [ ] Criar pipeline de CI/CD.
-- [ ] Adicionar monitoramento e alertas.
+---
 
-## Objetivo do projeto
+## 🗄️ Banco de dados
 
-O PDV foi desenvolvido para aplicar, em um cenário real, conceitos de desenvolvimento backend, autenticação, persistência relacional, integrações externas, segurança de APIs, containers e escalabilidade. A base atual está preparada para evoluir do MVP para uma solução mais completa de operação de restaurantes e bares.
+| Migration | Conteúdo |
+| --- | --- |
+| V1 | baseline do schema original |
+| V2 | integridade entre comanda, mesa e cartão |
+| V3 / V4 | assinatura por estabelecimento e migração das assinaturas antigas |
+| V5 | pagamentos de comanda |
+| V6 | ciclo do InfiniteTap e auditoria |
+| V7 | contrato oficial do InfiniteTap (modalidade, parcelas, retorno do app) |
+| V8 | conta InfinitePay por estabelecimento |
+| V9 | documentos criptografados |
+
+Procedimentos de baseline, backup, verificação e rollback: [`database/README.md`](database/README.md).
+
+---
+
+## 🔒 Segurança
+
+- 🚫 Nenhum segredo no repositório. Tudo vem de variáveis de ambiente ou de um secret manager.
+- 🔐 Senhas com BCrypt; JWT sem dados de permissão nas claims.
+- ⏱️ Rate limit distribuído no login. Se o Redis cair, o login continua funcionando (*fail-open*).
+- 🧮 Valores, status e permissões enviados pelo cliente nunca são aceitos como verdade.
+- 🪪 CPF/CNPJ com AES-256-GCM, amarrados ao estabelecimento, mascarados nas respostas e nunca registrados em log.
+- 🔁 Rotação de chave: adicione `v2`, torne-a ativa e inicie uma vez com `DOCUMENT_ENCRYPTION_MIGRATE_ON_STARTUP=true`.
+
+---
+
+## 🛣️ Próximos passos
+
+- [ ] Homologar o InfiniteTap no aplicativo InfinitePay real
+- [ ] Integrar o app mobile às rotas de pagamento
+- [ ] Relatórios operacionais e financeiros
+- [ ] Controle de caixa
+- [ ] Encaminhamento de pedidos para cozinha e bar
+- [ ] Logs estruturados, métricas e alertas
+- [ ] Pipeline de CI/CD
+- [ ] Proxy reverso confiável e múltiplas instâncias
+
+---
+
+<div align="center">
+
+Feito com ☕ por **Lucas Maciel**
+
+</div>
