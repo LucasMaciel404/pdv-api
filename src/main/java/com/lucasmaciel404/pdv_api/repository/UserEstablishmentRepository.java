@@ -4,6 +4,7 @@ import com.lucasmaciel404.pdv_api.dto.enums.model.UserRoleEnum;
 import com.lucasmaciel404.pdv_api.model.UserEstablishment;
 import org.springframework.data.jpa.repository.JpaRepository;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -14,6 +15,12 @@ public interface UserEstablishmentRepository extends JpaRepository<UserEstablish
      * estabelecimentos, então nunca use um retorno único aqui.
      */
     List<UserEstablishment> findAllByUser_Id(UUID userId);
+
+    /** Vínculos de um estabelecimento com os usuários informados. */
+    List<UserEstablishment> findAllByEstablishment_IdAndUser_IdIn(
+            UUID establishmentId,
+            Collection<UUID> userIds
+    );
 
     boolean existsByUserIdAndEstablishmentIdAndRole(
             UUID userId,

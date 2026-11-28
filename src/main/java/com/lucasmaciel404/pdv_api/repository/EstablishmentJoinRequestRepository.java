@@ -4,6 +4,7 @@ import com.lucasmaciel404.pdv_api.dto.enums.model.JoinRequestStatus;
 import com.lucasmaciel404.pdv_api.model.EstablishmentJoinRequest;
 import org.springframework.data.jpa.repository.JpaRepository;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 
@@ -23,5 +24,14 @@ public interface EstablishmentJoinRequestRepository
     List<EstablishmentJoinRequest> findByEstablishmentIdAndStatus(
             UUID establishmentId,
             JoinRequestStatus status
+    );
+
+    /** Solicitações feitas pelo próprio usuário. */
+    List<EstablishmentJoinRequest> findByUserId(UUID userId);
+
+    /** Solicitações de um estabelecimento feitas pelos usuários informados. */
+    List<EstablishmentJoinRequest> findByEstablishmentIdAndUserIdIn(
+            UUID establishmentId,
+            Collection<UUID> userIds
     );
 }

@@ -17,6 +17,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
@@ -98,8 +99,9 @@ public class EstablishmentService {
      *   <li>OWNER: aceito apenas como confirmação idempotente do próprio
      *   vínculo (compatibilidade com o fluxo atual do Mobile). Ninguém recebe
      *   o papel OWNER por aqui.</li>
-     *   <li>WAITER: exige solicitação de entrada aceita e que o usuário ainda
-     *   não tenha vínculo com o estabelecimento.</li>
+     *   <li>WAITER: exige solicitação de entrada aceita. Se o usuário já é
+     *   WAITER (o aceite cria o vínculo), confirma sem duplicar; se tem outro
+     *   papel, recusa.</li>
      *   <li>Qualquer outro papel é recusado.</li>
      * </ul>
      */
@@ -149,11 +151,16 @@ public class EstablishmentService {
             );
         }
 
-        boolean alreadyLinked = userEstablishmentRepository
-                .findByUser_IdAndEstablishment_Id(userId, establishmentId)
-                .isPresent();
+        Optional<UserEstablishment> existingLink = userEstablishmentRepository
+                .findByUser_IdAndEstablishment_Id(userId, establishmentId);
 
-        if (alreadyLinked) {
+        if (existingLink.isPresent()) {
+            // Aceitar a solicitação já cria o vínculo WAITER. A chamada
+            // seguinte do Mobile para esta rota é confirmada sem duplicar.
+            if (existingLink.get().getRole() == UserRoleEnum.WAITER) {
+                return existingLink.get();
+            }
+
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT,
                     "O usuário já possui vínculo com este estabelecimento"

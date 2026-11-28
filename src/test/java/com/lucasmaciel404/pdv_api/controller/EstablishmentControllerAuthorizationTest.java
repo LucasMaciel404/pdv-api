@@ -236,11 +236,26 @@ class EstablishmentControllerAuthorizationTest {
     }
 
     @Test
-    void alreadyLinkedUserCannotBeAddedAgain() throws Exception {
+    void addingAnExistingWaiterIsIdempotent() throws Exception {
+        // O aceite da solicitação já cria o vínculo WAITER; a chamada seguinte
+        // do Mobile para esta rota confirma o vínculo sem duplicar.
         when(joinRequestService.hasAcceptedRequest(establishmentId, waiter.getId()))
                 .thenReturn(true);
 
         perform(addUser(waiter.getId(), "WAITER"), owner)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.userId").value(waiter.getId().toString()))
+                .andExpect(jsonPath("$.role").value("WAITER"));
+
+        verify(userEstablishmentRepository, never()).save(any());
+    }
+
+    @Test
+    void userWithAnotherRoleCannotBeAddedAsWaiter() throws Exception {
+        when(joinRequestService.hasAcceptedRequest(establishmentId, owner.getId()))
+                .thenReturn(true);
+
+        perform(addUser(owner.getId(), "WAITER"), owner)
                 .andExpect(status().isConflict());
 
         verify(userEstablishmentRepository, never()).save(any());
