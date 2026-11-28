@@ -1,5 +1,8 @@
 package com.lucasmaciel404.pdv_api.security.jwt;
 
+import com.lucasmaciel404.pdv_api.exception.ErrorCodes;
+import io.jsonwebtoken.ExpiredJwtException;
+import io.jsonwebtoken.JwtException;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -9,16 +12,32 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+
+/**
+ * Autentica a requisição a partir do header {@code Authorization: Bearer}.
+ *
+ * O filtro nunca responde diretamente. Quando o token é inválido, expirado
+ * ou pertence a um usuário inexistente ou inativo, ele registra o motivo em
+ * {@link #AUTH_ERROR_ATTRIBUTE} e segue sem autenticar. Rotas protegidas são
+ * então recusadas pelo entry point com 401 (ou 403 para usuário inativo);
+ * rotas públicas, como o login, continuam funcionando mesmo com um token
+ * antigo no header.
+ */
 @Component
 @RequiredArgsConstructor
 public class JwtAuthFilter extends OncePerRequestFilter {
 
+    public static final String AUTH_ERROR_ATTRIBUTE = JwtAuthFilter.class.getName() + ".AUTH_ERROR";
+
+    private static final String BEARER_PREFIX = "Bearer ";
+
     private final UserDetailsService userDetailsService;
-    private final JwtUtil jwtUtil; // injetado
+    private final JwtUtil jwtUtil;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request,
@@ -27,28 +46,61 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 
         String authHeader = request.getHeader("Authorization");
 
-        if (authHeader == null || !authHeader.startsWith("Bearer ")) {
+        if (authHeader == null || !authHeader.startsWith(BEARER_PREFIX)) {
             filterChain.doFilter(request, response);
             return;
         }
 
-        String token = authHeader.substring(7).trim(); // Trim importante
-        String email = jwtUtil.extractEmail(token);
+        String token = authHeader.substring(BEARER_PREFIX.length()).trim();
 
-        if (email != null && SecurityContextHolder.getContext().getAuthentication() == null) {
-            UserDetails userDetails = userDetailsService.loadUserByUsername(email);
-
-            if (jwtUtil.validateToken(token)) {
-                UsernamePasswordAuthenticationToken auth =
-                        new UsernamePasswordAuthenticationToken(
-                                userDetails,
-                                null,
-                                userDetails.getAuthorities()
-                        );
-                SecurityContextHolder.getContext().setAuthentication(auth);
-            }
+        if (SecurityContextHolder.getContext().getAuthentication() == null) {
+            authenticate(token, request);
         }
 
         filterChain.doFilter(request, response);
+    }
+
+    private void authenticate(String token, HttpServletRequest request) {
+        if (token.isEmpty()) {
+            request.setAttribute(AUTH_ERROR_ATTRIBUTE, ErrorCodes.TOKEN_INVALID);
+            return;
+        }
+
+        String email;
+        try {
+            email = jwtUtil.extractEmail(token);
+        } catch (ExpiredJwtException e) {
+            request.setAttribute(AUTH_ERROR_ATTRIBUTE, ErrorCodes.TOKEN_EXPIRED);
+            return;
+        } catch (JwtException | IllegalArgumentException e) {
+            request.setAttribute(AUTH_ERROR_ATTRIBUTE, ErrorCodes.TOKEN_INVALID);
+            return;
+        }
+
+        if (email == null || email.isBlank()) {
+            request.setAttribute(AUTH_ERROR_ATTRIBUTE, ErrorCodes.TOKEN_INVALID);
+            return;
+        }
+
+        UserDetails userDetails;
+        try {
+            userDetails = userDetailsService.loadUserByUsername(email);
+        } catch (UsernameNotFoundException e) {
+            request.setAttribute(AUTH_ERROR_ATTRIBUTE, ErrorCodes.TOKEN_INVALID);
+            return;
+        }
+
+        if (!userDetails.isEnabled()) {
+            request.setAttribute(AUTH_ERROR_ATTRIBUTE, ErrorCodes.USER_INACTIVE);
+            return;
+        }
+
+        UsernamePasswordAuthenticationToken auth =
+                new UsernamePasswordAuthenticationToken(
+                        userDetails,
+                        null,
+                        userDetails.getAuthorities()
+                );
+        SecurityContextHolder.getContext().setAuthentication(auth);
     }
 }

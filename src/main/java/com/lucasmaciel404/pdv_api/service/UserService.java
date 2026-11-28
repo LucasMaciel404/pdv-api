@@ -2,8 +2,11 @@ package com.lucasmaciel404.pdv_api.service;
 import com.lucasmaciel404.pdv_api.dto.ForgotPasswordRequestDTO;
 import com.lucasmaciel404.pdv_api.dto.LoginResponseDTO;
 import com.lucasmaciel404.pdv_api.dto.ResetPasswordRequestDTO;
+import com.lucasmaciel404.pdv_api.dto.enums.model.UserRoleEnum;
 import com.lucasmaciel404.pdv_api.dto.mapper.UserMapper;
 import com.lucasmaciel404.pdv_api.dto.request.LoginUserRequest;
+import com.lucasmaciel404.pdv_api.exception.ApiException;
+import com.lucasmaciel404.pdv_api.exception.ErrorCodes;
 import com.lucasmaciel404.pdv_api.dto.response.UserResponse;
 import com.lucasmaciel404.pdv_api.model.PasswordResetTokenModel;
 import com.lucasmaciel404.pdv_api.model.UserModel;
@@ -40,7 +43,11 @@ public class UserService {
     public RegisterUserResponse registerUser(RegisterUserRequest request) {
 
         if (userRepository.existsByEmail(request.email())) {
-            throw new RuntimeException("User already exists");
+            throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    ErrorCodes.EMAIL_ALREADY_REGISTERED,
+                    "Este e-mail já está cadastrado."
+            );
         }
 
         String customerId = this.createCustomer(request.email(), request.name());
@@ -49,7 +56,9 @@ public class UserService {
         user.setName(request.name());
         user.setEmail(request.email());
         user.setPassword(passwordEncoder.encode(request.password()));
-        user.setRole(request.role());
+        // O papel nunca vem do cliente: o campo legado "role" do request é
+        // ignorado. Papéis por estabelecimento ficam em UserEstablishment.
+        user.setRole(UserRoleEnum.USER);
         user.setStripeCustomerId(customerId);
 
         UserModel savedUser = userRepository.save(user);
@@ -67,15 +76,21 @@ public class UserService {
     public LoginResponseDTO login(LoginUserRequest request) {
 
         UserModel user = userRepository.findByEmail(request.email())
-                .orElseThrow(() ->
-                        new ResponseStatusException(HttpStatus.UNAUTHORIZED)
-                );
+                .orElseThrow(UserService::invalidCredentials);
 
         if (!bCryptPasswordEncoder.matches(
                 request.password(),
                 user.getPassword()
         )) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            throw invalidCredentials();
+        }
+
+        if (!Boolean.TRUE.equals(user.getActive())) {
+            throw new ApiException(
+                    HttpStatus.FORBIDDEN,
+                    ErrorCodes.USER_INACTIVE,
+                    "Usuário inativo."
+            );
         }
 
         String token = jwtUtil.generateToken(user.getEmail());
@@ -158,5 +173,14 @@ public class UserService {
 
     public Optional<UserModel> findByEmail(String email) {
         return userRepository.findByEmail(email);
+    }
+
+    /** Mesma resposta para e-mail inexistente e senha errada. */
+    private static ApiException invalidCredentials() {
+        return new ApiException(
+                HttpStatus.UNAUTHORIZED,
+                ErrorCodes.INVALID_CREDENTIALS,
+                "E-mail ou senha inválidos."
+        );
     }
 }

@@ -8,7 +8,9 @@ import com.lucasmaciel404.pdv_api.repository.UserEstablishmentRepository;
 import com.lucasmaciel404.pdv_api.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import com.lucasmaciel404.pdv_api.exception.ApiException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Optional;
@@ -115,8 +117,11 @@ class AccessServiceTest {
 
     private static void assertStatus(Runnable call, HttpStatus expected) {
         assertThatThrownBy(call::run)
-                .isInstanceOf(ResponseStatusException.class)
-                .satisfies(e -> assertThat(((ResponseStatusException) e).getStatusCode())
-                        .isEqualTo(expected));
+                .satisfies(e -> {
+                    HttpStatusCode status = e instanceof ApiException api
+                            ? api.getStatus()
+                            : ((ResponseStatusException) e).getStatusCode();
+                    assertThat(status).isEqualTo(expected);
+                });
     }
 }

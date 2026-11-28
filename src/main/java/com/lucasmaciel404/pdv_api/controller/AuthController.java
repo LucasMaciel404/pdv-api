@@ -8,6 +8,7 @@ import com.lucasmaciel404.pdv_api.dto.response.RegisterUserResponse;
 import com.lucasmaciel404.pdv_api.dto.request.LoginUserRequest;
 import com.lucasmaciel404.pdv_api.security.jwt.JwtUtil;
 import com.lucasmaciel404.pdv_api.service.UserService;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -26,26 +27,26 @@ public class AuthController {
     private final JwtUtil jwtUtil;
 
     @PostMapping("/register")
-    public ResponseEntity<RegisterUserResponse> registerUser(@RequestBody RegisterUserRequest request) {
+    public ResponseEntity<RegisterUserResponse> registerUser(@Valid @RequestBody RegisterUserRequest request) {
         RegisterUserResponse response = userService.registerUser(request);
 
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
 
     @PostMapping("/login")
-    public ResponseEntity<LoginResponseDTO> loginUser(@RequestBody LoginUserRequest request) {
+    public ResponseEntity<LoginResponseDTO> loginUser(@Valid @RequestBody LoginUserRequest request) {
         return ResponseEntity.ok(userService.login(request));
     }
 
     @PostMapping("/forgot-password")
-    public ResponseEntity<Void> forgotPassword(@RequestBody ForgotPasswordRequestDTO request) {
+    public ResponseEntity<Void> forgotPassword(@Valid @RequestBody ForgotPasswordRequestDTO request) {
         userService.forgotPassword(request);
 
         return ResponseEntity.ok().build();
     }
 
     @PostMapping("/reset-password")
-    public ResponseEntity<Void> resetPassword(@RequestBody ResetPasswordRequestDTO request) {
+    public ResponseEntity<Void> resetPassword(@Valid @RequestBody ResetPasswordRequestDTO request) {
         userService.resetPassword(request);
 
         return ResponseEntity.ok().build();

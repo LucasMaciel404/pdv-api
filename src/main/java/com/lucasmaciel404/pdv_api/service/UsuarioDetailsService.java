@@ -23,6 +23,8 @@ public class UsuarioDetailsService implements UserDetailsService {
                 .username(user.getEmail())
                 .password(user.getPassword())
                 .roles("USER")
+                // Usuário inativo não autentica: o filtro JWT responde 403 USER_INACTIVE.
+                .disabled(!Boolean.TRUE.equals(user.getActive()))
                 .build();
     }
 }

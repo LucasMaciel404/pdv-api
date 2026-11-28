@@ -1,6 +1,8 @@
 package com.lucasmaciel404.pdv_api.security;
 
 import com.lucasmaciel404.pdv_api.dto.enums.model.UserRoleEnum;
+import com.lucasmaciel404.pdv_api.exception.ApiException;
+import com.lucasmaciel404.pdv_api.exception.ErrorCodes;
 import com.lucasmaciel404.pdv_api.model.UserEstablishment;
 import com.lucasmaciel404.pdv_api.model.UserModel;
 import com.lucasmaciel404.pdv_api.repository.UserEstablishmentRepository;
@@ -25,14 +27,16 @@ public class AccessService {
 
     public UserModel requireAuthenticatedUser(String email) {
         UserModel user = userRepository.findByEmail(email)
-                .orElseThrow(() -> new ResponseStatusException(
+                .orElseThrow(() -> new ApiException(
                         HttpStatus.UNAUTHORIZED,
+                        ErrorCodes.UNAUTHENTICATED,
                         "Usuário autenticado não encontrado"
                 ));
 
         if (!Boolean.TRUE.equals(user.getActive())) {
-            throw new ResponseStatusException(
+            throw new ApiException(
                     HttpStatus.FORBIDDEN,
+                    ErrorCodes.USER_INACTIVE,
                     "Usuário inativo"
             );
         }

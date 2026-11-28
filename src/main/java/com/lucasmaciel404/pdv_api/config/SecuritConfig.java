@@ -1,6 +1,9 @@
 package com.lucasmaciel404.pdv_api.config;
 
+import com.lucasmaciel404.pdv_api.security.ApiAccessDeniedHandler;
+import com.lucasmaciel404.pdv_api.security.ApiAuthenticationEntryPoint;
 import com.lucasmaciel404.pdv_api.security.jwt.JwtAuthFilter;
+import jakarta.servlet.DispatcherType;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -33,7 +36,16 @@ public class SecuritConfig {
                                 "/swagger-ui.html",
                                 "/v3/api-docs/**"
                         ).permitAll()
+                        // Despachos de erro do container não exigem autenticação,
+                        // para não transformar um erro interno em 401.
+                        .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
+                        .requestMatchers("/error").permitAll()
                         .anyRequest().authenticated())
+                .exceptionHandling(exceptions -> exceptions
+                        // 401 (ou 403 para usuário inativo) quando não autenticado.
+                        .authenticationEntryPoint(new ApiAuthenticationEntryPoint())
+                        // 403 quando autenticado, mas sem autorização.
+                        .accessDeniedHandler(new ApiAccessDeniedHandler()))
                 .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class);
 
         return http.build();

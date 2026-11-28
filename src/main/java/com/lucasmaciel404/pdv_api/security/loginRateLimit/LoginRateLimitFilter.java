@@ -1,8 +1,9 @@
 package com.lucasmaciel404.pdv_api.security.loginRateLimit;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 
+import com.lucasmaciel404.pdv_api.exception.ApiErrorWriter;
+import com.lucasmaciel404.pdv_api.exception.ErrorCodes;
 import com.lucasmaciel404.pdv_api.service.LoginRateLimitService;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -69,7 +70,7 @@ public class LoginRateLimitFilter
             );
 
             if (!result.allowed()) {
-                sendTooManyRequests(response, result);
+                sendTooManyRequests(request, response, result);
                 return;
             }
         } catch (DataAccessException exception) {
@@ -83,32 +84,23 @@ public class LoginRateLimitFilter
     }
 
     private void sendTooManyRequests(
+            HttpServletRequest request,
             HttpServletResponse response,
             RateLimitResult result
     ) throws IOException {
-
-        response.setStatus(
-                HttpStatus.TOO_MANY_REQUESTS.value()
-        );
-
-        response.setContentType("application/json");
-        response.setCharacterEncoding(
-                StandardCharsets.UTF_8.name()
-        );
 
         response.setHeader(
                 "Retry-After",
                 String.valueOf(result.retryAfterSeconds())
         );
 
-        response.getWriter().write(
-                """
-                {
-                  "status": 429,
-                  "error": "Too Many Requests",
-                  "message": "Muitas tentativas de login. Tente novamente em %d segundos."
-                }
-                """.formatted(result.retryAfterSeconds())
+        ApiErrorWriter.write(
+                request,
+                response,
+                HttpStatus.TOO_MANY_REQUESTS.value(),
+                ErrorCodes.RATE_LIMITED,
+                "Muitas tentativas de login. Tente novamente em %d segundos."
+                        .formatted(result.retryAfterSeconds())
         );
     }
 }
