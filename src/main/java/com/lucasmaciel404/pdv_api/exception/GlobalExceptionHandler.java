@@ -30,6 +30,18 @@ public class GlobalExceptionHandler {
                 .body(Map.of("message", ex.getMessage()));
     }
 
+    @ExceptionHandler(ApiException.class)
+    public ResponseEntity<Map<String, String>> handleApiException(
+            ApiException ex
+    ) {
+        return ResponseEntity
+                .status(ex.getStatus())
+                .body(Map.of(
+                        "message", ex.getMessage(),
+                        "code", ex.getCode()
+                ));
+    }
+
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<Map<String, String>> handleResponseStatus(
             ResponseStatusException ex

@@ -6,11 +6,10 @@ import com.lucasmaciel404.pdv_api.dto.request.ProductRequest;
 import com.lucasmaciel404.pdv_api.model.Establishment;
 import com.lucasmaciel404.pdv_api.model.ProductModel;
 import com.lucasmaciel404.pdv_api.model.UserEstablishment;
-import com.lucasmaciel404.pdv_api.model.UserModel;
 import com.lucasmaciel404.pdv_api.repository.EstablishmentRepository;
 import com.lucasmaciel404.pdv_api.repository.ProductRepository;
-import com.lucasmaciel404.pdv_api.repository.UserEstablishmentRepository;
-import com.lucasmaciel404.pdv_api.repository.UserRepository;
+import com.lucasmaciel404.pdv_api.security.AccessService;
+import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -26,24 +25,12 @@ public class ProductService {
 
     private final ProductRepository productRepository;
     private final EstablishmentRepository establishmentRepository;
-    private final UserEstablishmentRepository userEstablishmentRepository;
-    private final UserRepository userRepository;
+    private final AccessService accessService;
+    private final EstablishmentContextResolver contextResolver;
 
-    private UserEstablishment getUserEstablishment(String email) {
-        UserModel user = userRepository.findByEmail(email)
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND, "Usuário não encontrado"
-                ));
-
-        return userEstablishmentRepository.findByUserId(user.getId())
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.FORBIDDEN,
-                        "Usuário não possui vínculo com um estabelecimento"
-                ));
-    }
-
-    private UserEstablishment requireReadAccess(String email) {
-        UserEstablishment link = getUserEstablishment(email);
+    /** Rotas sem estabelecimento no path ou no corpo: usa o contexto resolvido. */
+    private UserEstablishment requireReadAccess(String email, String establishmentHeader) {
+        UserEstablishment link = contextResolver.resolve(email, establishmentHeader);
 
         if (link.getRole() != UserRoleEnum.OWNER
                 && link.getRole() != UserRoleEnum.WAITER) {
@@ -56,8 +43,9 @@ public class ProductService {
         return link;
     }
 
+    /** Rotas que informam o estabelecimento no corpo: exige vínculo OWNER com ele. */
     private UserEstablishment requireOwner(String email, UUID establishmentId) {
-        UserEstablishment link = getUserEstablishment(email);
+        UserEstablishment link = accessService.requireMembership(email, establishmentId);
 
         if (link.getRole() != UserRoleEnum.OWNER) {
             throw new ResponseStatusException(
@@ -66,19 +54,12 @@ public class ProductService {
             );
         }
 
-        if (!link.getEstablishment().getId().equals(establishmentId)) {
-            throw new ResponseStatusException(
-                    HttpStatus.FORBIDDEN,
-                    "Você não pode acessar outro estabelecimento"
-            );
-        }
-
         return link;
     }
 
     @Transactional(readOnly = true)
-    public List<ProductModel> getAllProducts(String email) {
-        UserEstablishment link = requireReadAccess(email);
+    public List<ProductModel> getAllProducts(String email, String establishmentHeader) {
+        UserEstablishment link = requireReadAccess(email, establishmentHeader);
 
         return productRepository.findByEstablishmentId(
                         link.getEstablishment().getId()
@@ -89,8 +70,12 @@ public class ProductService {
     }
 
     @Transactional(readOnly = true)
-    public ProductModel getProductById(UUID productId, String email) {
-        UserEstablishment link = requireReadAccess(email);
+    public ProductModel getProductById(
+            UUID productId,
+            String email,
+            String establishmentHeader
+    ) {
+        UserEstablishment link = requireReadAccess(email, establishmentHeader);
 
         ProductModel product = productRepository
                 .findByIdAndEstablishmentId(
@@ -198,8 +183,12 @@ public class ProductService {
     }
 
     @Transactional
-    public void deleteProduct(UUID productId, String email) {
-        UserEstablishment link = getUserEstablishment(email);
+    public void deleteProduct(
+            UUID productId,
+            String email,
+            String establishmentHeader
+    ) {
+        UserEstablishment link = contextResolver.resolve(email, establishmentHeader);
 
         if (link.getRole() != UserRoleEnum.OWNER) {
             throw new ResponseStatusException(

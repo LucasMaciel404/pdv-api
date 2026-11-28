@@ -4,6 +4,7 @@ package com.lucasmaciel404.pdv_api.controller;
 import com.lucasmaciel404.pdv_api.dto.mapper.ProductMapper;
 import com.lucasmaciel404.pdv_api.dto.request.ProductRequest;
 import com.lucasmaciel404.pdv_api.dto.response.ProductResponse;
+import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
 import com.lucasmaciel404.pdv_api.service.ProductService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -25,9 +26,11 @@ public class ProductsController {
 
     @GetMapping
     public List<ProductResponse> getAllProducts(
-            Authentication authentication
+            Authentication authentication,
+            @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false)
+            String establishmentId
     ) {
-        return productService.getAllProducts(authentication.getName())
+        return productService.getAllProducts(authentication.getName(), establishmentId)
                 .stream()
                 .map(productMapper::toResponse)
                 .toList();
@@ -36,10 +39,16 @@ public class ProductsController {
     @GetMapping("/{id}")
     public ProductResponse getProductById(
             @PathVariable UUID id,
-            Authentication authentication
+            Authentication authentication,
+            @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false)
+            String establishmentId
     ) {
         return productMapper.toResponse(
-                productService.getProductById(id, authentication.getName())
+                productService.getProductById(
+                        id,
+                        authentication.getName(),
+                        establishmentId
+                )
         );
     }
 
@@ -86,9 +95,11 @@ public class ProductsController {
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> deleteProduct(
             @PathVariable UUID id,
-            Authentication authentication
+            Authentication authentication,
+            @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false)
+            String establishmentId
     ) {
-        productService.deleteProduct(id, authentication.getName());
+        productService.deleteProduct(id, authentication.getName(), establishmentId);
         return ResponseEntity.noContent().build();
     }
 }

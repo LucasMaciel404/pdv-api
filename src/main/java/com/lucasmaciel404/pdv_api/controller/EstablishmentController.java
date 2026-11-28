@@ -12,6 +12,7 @@ import com.lucasmaciel404.pdv_api.dto.mapper.EstablishmentMapper;
 import com.lucasmaciel404.pdv_api.model.Establishment;
 import com.lucasmaciel404.pdv_api.model.UserEstablishment;
 import com.lucasmaciel404.pdv_api.repository.UserEstablishmentRepository;
+import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
 import com.lucasmaciel404.pdv_api.service.EstablishmentService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -91,10 +92,12 @@ public class EstablishmentController {
 
     @GetMapping("/user/{userId}")
     public ResponseEntity<FindEstablishmentsByUserResponse> findByUser(
-            @PathVariable UUID userId
+            @PathVariable UUID userId,
+            @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false)
+            String establishmentId
     ) {
         UserEstablishment userEstablishment =
-                establishmentService.getEstablishWithUserId(userId);
+                establishmentService.getEstablishWithUserId(userId, establishmentId);
 
         return ResponseEntity.ok(
                 establishmentMapper.toFindByUserResponse(userEstablishment)

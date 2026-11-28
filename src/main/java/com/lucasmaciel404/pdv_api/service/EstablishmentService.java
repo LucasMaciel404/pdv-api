@@ -7,7 +7,9 @@ import com.lucasmaciel404.pdv_api.model.UserModel;
 import com.lucasmaciel404.pdv_api.repository.EstablishmentRepository;
 import com.lucasmaciel404.pdv_api.repository.UserEstablishmentRepository;
 import com.lucasmaciel404.pdv_api.repository.UserRepository;
+import com.lucasmaciel404.pdv_api.exception.ApiException;
 import com.lucasmaciel404.pdv_api.security.AccessService;
+import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -177,9 +179,64 @@ public class EstablishmentService {
         }
     }
 
-    public UserEstablishment getEstablishWithUserId(UUID userId) {
-        return userEstablishmentRepository
-                .findByUserId(userId)
-                .orElseThrow(() -> new RuntimeException("User not found"));
+    /**
+     * Mantém o contrato legado de GET /establishments/user/{userId}, que
+     * devolve um único vínculo, sem escolher um estabelecimento por conta
+     * própria:
+     * <ul>
+     *   <li>com o header de contexto: devolve o vínculo com esse estabelecimento;</li>
+     *   <li>sem o header e com um único vínculo: devolve esse vínculo;</li>
+     *   <li>sem o header e com vários vínculos: 400 ESTABLISHMENT_CONTEXT_REQUIRED.</li>
+     * </ul>
+     */
+    public UserEstablishment getEstablishWithUserId(
+            UUID userId,
+            String establishmentHeader
+    ) {
+        List<UserEstablishment> links =
+                userEstablishmentRepository.findAllByUser_Id(userId);
+
+        if (links.isEmpty()) {
+            throw new ResponseStatusException(
+                    HttpStatus.NOT_FOUND,
+                    "Usuário não possui vínculo com um estabelecimento"
+            );
+        }
+
+        if (establishmentHeader != null && !establishmentHeader.isBlank()) {
+            UUID establishmentId = parseEstablishmentId(establishmentHeader);
+
+            return links.stream()
+                    .filter(link -> link.getEstablishment().getId().equals(establishmentId))
+                    .findFirst()
+                    .orElseThrow(() -> new ResponseStatusException(
+                            HttpStatus.NOT_FOUND,
+                            "Usuário não possui vínculo com este estabelecimento"
+                    ));
+        }
+
+        if (links.size() > 1) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    EstablishmentContextResolver.CODE_CONTEXT_REQUIRED,
+                    "Informe o estabelecimento no header "
+                            + EstablishmentContextResolver.HEADER
+            );
+        }
+
+        return links.get(0);
+    }
+
+    private UUID parseEstablishmentId(String value) {
+        try {
+            return UUID.fromString(value.trim());
+        } catch (IllegalArgumentException e) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    EstablishmentContextResolver.CODE_INVALID_ESTABLISHMENT_ID,
+                    "O header " + EstablishmentContextResolver.HEADER
+                            + " deve conter um UUID válido"
+            );
+        }
     }
 }

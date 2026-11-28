@@ -2,6 +2,7 @@ package com.lucasmaciel404.pdv_api.controller;
 
 import com.lucasmaciel404.pdv_api.dto.request.CardRequest;
 import com.lucasmaciel404.pdv_api.model.CardModel;
+import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
 import com.lucasmaciel404.pdv_api.service.CardService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -25,10 +26,15 @@ public class CardController {
 
     @GetMapping
     public ResponseEntity<List<CardModel>> getCards(
-            Authentication authentication
+            Authentication authentication,
+            @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false)
+            String establishmentId
     ) {
         return ResponseEntity.ok(
-                cardService.getCardsByEstablishment(authentication.getName())
+                cardService.getCardsByEstablishment(
+                        authentication.getName(),
+                        establishmentId
+                )
         );
     }
 
@@ -48,9 +54,11 @@ public class CardController {
     @DeleteMapping("/{cardId}")
     public ResponseEntity<Void> deleteCard(
             @PathVariable UUID cardId,
-            Authentication authentication
+            Authentication authentication,
+            @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false)
+            String establishmentId
     ) {
-        cardService.deleteCard(cardId, authentication.getName());
+        cardService.deleteCard(cardId, authentication.getName(), establishmentId);
         return ResponseEntity.noContent().build();
     }
 }

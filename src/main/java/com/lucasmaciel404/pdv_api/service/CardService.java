@@ -5,11 +5,10 @@ import com.lucasmaciel404.pdv_api.dto.request.CardRequest;
 import com.lucasmaciel404.pdv_api.model.CardModel;
 import com.lucasmaciel404.pdv_api.model.Establishment;
 import com.lucasmaciel404.pdv_api.model.UserEstablishment;
-import com.lucasmaciel404.pdv_api.model.UserModel;
 import com.lucasmaciel404.pdv_api.repository.CardRepository;
 import com.lucasmaciel404.pdv_api.repository.EstablishmentRepository;
-import com.lucasmaciel404.pdv_api.repository.UserEstablishmentRepository;
-import com.lucasmaciel404.pdv_api.repository.UserRepository;
+import com.lucasmaciel404.pdv_api.security.AccessService;
+import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -26,34 +25,16 @@ public class CardService {
 
     private final CardRepository cardRepository;
     private final EstablishmentRepository establishmentRepository;
-    private final UserEstablishmentRepository userEstablishmentRepository;
-    private final UserRepository userRepository;
+    private final AccessService accessService;
+    private final EstablishmentContextResolver contextResolver;
 
-    private UserEstablishment requireOwner(String email, UUID establishmentId) {
-        UserModel user = userRepository.findByEmail(email)
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND, "Usuário não encontrado"
-                ));
-
-        UserEstablishment link = userEstablishmentRepository
-                .findByUserId(user.getId())
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.FORBIDDEN,
-                        "Usuário não possui vínculo com um estabelecimento"
-                ));
-
+    /** Exige que o vínculo informado seja de OWNER, com a mensagem da operação. */
+    private static UserEstablishment requireOwnerRole(
+            UserEstablishment link,
+            String message
+    ) {
         if (link.getRole() != UserRoleEnum.OWNER) {
-            throw new ResponseStatusException(
-                    HttpStatus.FORBIDDEN,
-                    "Somente o proprietário pode gerenciar cartões"
-            );
-        }
-
-        if (!link.getEstablishment().getId().equals(establishmentId)) {
-            throw new ResponseStatusException(
-                    HttpStatus.FORBIDDEN,
-                    "Você não pode acessar outro estabelecimento"
-            );
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, message);
         }
 
         return link;
@@ -68,7 +49,10 @@ public class CardService {
                         "Estabelecimento não encontrado"
                 ));
 
-        requireOwner(email, establishment.getId());
+        requireOwnerRole(
+                accessService.requireMembership(email, establishment.getId()),
+                "Somente o proprietário pode gerenciar cartões"
+        );
 
         Optional<CardModel> existingCard =
                 cardRepository.findByCardCodeAndEstablishmentId(
@@ -99,25 +83,11 @@ public class CardService {
     }
 
     @Transactional
-    public void deleteCard(UUID cardId, String email) {
-        UserModel user = userRepository.findByEmail(email)
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND, "Usuário não encontrado"
-                ));
-
-        UserEstablishment link = userEstablishmentRepository
-                .findByUserId(user.getId())
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.FORBIDDEN,
-                        "Usuário não possui vínculo com um estabelecimento"
-                ));
-
-        if (link.getRole() != UserRoleEnum.OWNER) {
-            throw new ResponseStatusException(
-                    HttpStatus.FORBIDDEN,
-                    "Somente o proprietário pode desativar cartões"
-            );
-        }
+    public void deleteCard(UUID cardId, String email, String establishmentHeader) {
+        UserEstablishment link = requireOwnerRole(
+                contextResolver.resolve(email, establishmentHeader),
+                "Somente o proprietário pode desativar cartões"
+        );
 
         CardModel card = cardRepository
                 .findByIdAndEstablishmentId(
@@ -137,25 +107,11 @@ public class CardService {
         cardRepository.save(card);
     }
     @Transactional(readOnly = true)
-    public List<CardModel> getCardsByEstablishment(String email) {
-        UserModel user = userRepository.findByEmail(email)
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND, "Usuário não encontrado"
-                ));
-
-        UserEstablishment link = userEstablishmentRepository
-                .findByUserId(user.getId())
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.FORBIDDEN,
-                        "Usuário não possui vínculo com um estabelecimento"
-                ));
-
-        if (link.getRole() != UserRoleEnum.OWNER) {
-            throw new ResponseStatusException(
-                    HttpStatus.FORBIDDEN,
-                    "Somente o proprietário pode consultar cartões"
-            );
-        }
+    public List<CardModel> getCardsByEstablishment(String email, String establishmentHeader) {
+        UserEstablishment link = requireOwnerRole(
+                contextResolver.resolve(email, establishmentHeader),
+                "Somente o proprietário pode consultar cartões"
+        );
 
         return cardRepository.findByEstablishmentId(
                 link.getEstablishment().getId()
