@@ -67,7 +67,7 @@ class V2MigrationTest {
                 order("'00000000-0000-0000-0000-0000000000d4'", "CLOSED", TABLE_1, EST_A)
         );
 
-        assertThat(flyway(db, null).migrate().migrationsExecuted).isEqualTo(1);
+        assertThat(flyway(db, "2").migrate().migrationsExecuted).isEqualTo(1);
 
         // Migração dos vínculos.
         assertThat(query(db, "SELECT right(id::text, 2) || ':' || coalesce(right(card_id::text, 2), '-') "

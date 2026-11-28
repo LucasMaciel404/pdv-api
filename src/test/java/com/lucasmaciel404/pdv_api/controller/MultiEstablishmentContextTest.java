@@ -112,7 +112,9 @@ class MultiEstablishmentContextTest {
                 mock(EstablishmentJoinRequestService.class),
                 accessService
         );
-        MeService meService = new MeService(accessService, userEstablishmentRepository);
+        MeService meService = new MeService(accessService, userEstablishmentRepository,
+                mock(com.lucasmaciel404.pdv_api.repository.EstablishmentSubscriptionRepository.class),
+                java.time.Clock.systemUTC());
 
         mockMvc = MockMvcBuilders.standaloneSetup(
                         new ProductsController(productService, new ProductMapper()),

@@ -12,6 +12,9 @@ import org.springframework.web.bind.annotation.*;
 import com.stripe.model.Invoice;
 import com.stripe.model.StripeObject;
 
+import com.lucasmaciel404.pdv_api.service.subscription.StripeSubscriptionSyncService;
+
+import java.time.Instant;
 import java.time.LocalDateTime;
 
 @RestController
@@ -20,6 +23,7 @@ import java.time.LocalDateTime;
 public class StripeWebhookController {
 
     private final UserRepository userRepository;
+    private final StripeSubscriptionSyncService subscriptionSync;
 
     @Value("${stripe.webhook-secret}")
     private String endpointSecret;
@@ -36,6 +40,21 @@ public class StripeWebhookController {
             System.out.println("Evento recebido: " + event.getType());
 
             var optionalObject = event.getDataObjectDeserializer().getObject();
+
+            // Assinatura do estabelecimento (V3): idempotente e ordenada pelo
+            // horário do evento na Stripe. O tratamento legado no usuário,
+            // abaixo, continua até a migração das assinaturas atuais.
+            if (event.getType().startsWith("customer.subscription.")) {
+                com.stripe.model.Subscription subscription = optionalObject.isPresent()
+                        ? (com.stripe.model.Subscription) optionalObject.get()
+                        : (com.stripe.model.Subscription) event.getDataObjectDeserializer().deserializeUnsafe();
+                subscriptionSync.apply(
+                        event.getId(),
+                        event.getType(),
+                        Instant.ofEpochSecond(event.getCreated()),
+                        snapshotOf(subscription)
+                );
+            }
 
             switch (event.getType()) {
 
@@ -160,5 +179,22 @@ public class StripeWebhookController {
         } catch (Exception e) {
             return ResponseEntity.badRequest().build();
         }
+    }
+
+    static StripeSubscriptionSyncService.SubscriptionSnapshot snapshotOf(
+            com.stripe.model.Subscription subscription
+    ) {
+        return new StripeSubscriptionSyncService.SubscriptionSnapshot(
+                subscription.getId(),
+                subscription.getCustomer(),
+                subscription.getStatus(),
+                subscription.getCurrentPeriodEnd() != null
+                        ? Instant.ofEpochSecond(subscription.getCurrentPeriodEnd())
+                        : null,
+                Boolean.TRUE.equals(subscription.getCancelAtPeriodEnd()),
+                subscription.getMetadata() != null
+                        ? subscription.getMetadata().get(StripeSubscriptionSyncService.METADATA_ESTABLISHMENT_ID)
+                        : null
+        );
     }
 }

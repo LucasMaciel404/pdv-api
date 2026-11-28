@@ -1,7 +1,9 @@
 package com.lucasmaciel404.pdv_api.dto.response;
 
 import com.lucasmaciel404.pdv_api.dto.enums.model.UserRoleEnum;
+import com.lucasmaciel404.pdv_api.service.subscription.SubscriptionAccess;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -19,6 +21,21 @@ public record MeResponse(
             UUID establishmentId,
             String establishmentName,
             Boolean establishmentActive,
-            UserRoleEnum role
+            UserRoleEnum role,
+            Subscription subscription
+    ) {}
+
+    /**
+     * Estado da assinatura calculado pelo servidor.
+     *
+     * @param access       OPERATIONAL, GRACE (past_due dentro dos 7 dias) ou RESTRICTED
+     * @param stripeStatus status da Stripe, ou "none" sem assinatura
+     * @param graceEndsAt  fim da carência quando past_due, senão null
+     */
+    public record Subscription(
+            SubscriptionAccess access,
+            String stripeStatus,
+            Instant graceEndsAt,
+            Instant currentPeriodEnd
     ) {}
 }
