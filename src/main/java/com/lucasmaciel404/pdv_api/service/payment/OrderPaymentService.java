@@ -27,6 +27,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -243,6 +244,13 @@ public class OrderPaymentService {
     public OrderFinancialSummaryResponse toSummary(OrderModel order) {
         Balance balance = balance(order);
         boolean open = order.getStatus() == OrderStatusEnum.OPEN;
+        List<OrderPaymentResponse> history = paymentRepository.findAllByOrder_IdOrderByCreatedAtAsc(order.getId())
+                .stream()
+                .map(OrderPaymentService::toResponse)
+                .toList();
+        boolean legacy = isLegacyUntracked(order, history.isEmpty());
+        BigDecimal zero = OrderTotals.money(BigDecimal.ZERO);
+
         return new OrderFinancialSummaryResponse(
                 order.getId(),
                 order.getStatus(),
@@ -253,13 +261,25 @@ public class OrderPaymentService {
                 balance.totals().total(),
                 balance.paid(),
                 balance.pending(),
-                balance.balanceDue(),
-                open ? balance.availableToPay() : OrderTotals.money(BigDecimal.ZERO),
+                // Encerrada pelo fluxo anterior: nada a cobrar, sem inventar pagamentos.
+                legacy ? zero : balance.balanceDue(),
+                open ? balance.availableToPay() : zero,
                 open && balance.pending().signum() == 0 && balance.balanceDue().signum() == 0,
-                paymentRepository.findAllByOrder_IdOrderByCreatedAtAsc(order.getId()).stream()
-                        .map(OrderPaymentService::toResponse)
-                        .toList()
+                legacy,
+                history
         );
+    }
+
+    /**
+     * Comanda encerrada antes da T9: CLOSED, sem nenhum pagamento registrado e
+     * sem o percentual congelado. Todo fechamento da T9 congela o percentual
+     * (V5), então uma comanda fechada no fluxo novo nunca é tratada como
+     * antiga, mesmo com total zero. Os dados históricos não são alterados.
+     */
+    static boolean isLegacyUntracked(OrderModel order, boolean noPayments) {
+        return order.getStatus() == OrderStatusEnum.CLOSED
+                && !order.isServiceFeePercentageFrozen()
+                && noPayments;
     }
 
     // ---------------------------------------------------------------------

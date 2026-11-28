@@ -14,6 +14,8 @@ import java.util.UUID;
  * @param balanceDue      total - pago; a comanda só fecha com zero
  * @param availableToPay  total - pago - pendente; limite de um novo pagamento
  * @param canClose        comanda aberta e saldo zero
+ * @param legacyUntracked comanda encerrada pelo fluxo anterior à T9, sem
+ *                        histórico financeiro: saldo 0 e lista de pagamentos vazia
  */
 public record OrderFinancialSummaryResponse(
         UUID orderId,
@@ -28,6 +30,7 @@ public record OrderFinancialSummaryResponse(
         BigDecimal balanceDue,
         BigDecimal availableToPay,
         boolean canClose,
+        boolean legacyUntracked,
         List<OrderPaymentResponse> payments
 ) {
 }

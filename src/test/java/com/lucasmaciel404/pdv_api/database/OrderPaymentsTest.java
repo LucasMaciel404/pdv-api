@@ -176,6 +176,74 @@ class OrderPaymentsTest {
                 OrderPaymentService.CODE_NOTHING_TO_PAY);
     }
 
+    // ---------- comandas fechadas antes da T9 ----------
+
+    @Test
+    void legacyClosedOrderWithoutPaymentsHasZeroBalanceAndIsFlagged() {
+        Shop s = shop();
+        // Como o fluxo anterior gravava: CLOSED, totais congelados, sem pagamentos
+        // e sem o percentual marcado como congelado (default da V5).
+        OrderModel legacy = new OrderModel();
+        legacy.setEstablishment(s.establishment);
+        legacy.setTable(s.table1);
+        legacy.setCard(s.card1);
+        legacy.setStatus(OrderStatusEnum.CLOSED);
+        legacy.setSubtotalAmount(new BigDecimal("25.00"));
+        legacy.setServiceFeePercentage(BigDecimal.TEN);
+        legacy.setServiceFeeAmount(new BigDecimal("2.50"));
+        legacy.setTotalAmount(new BigDecimal("27.50"));
+        legacy.setClosedAt(java.time.LocalDateTime.now().minusDays(3));
+        UUID id = orderRepository.save(legacy).getId();
+
+        OrderFinancialSummaryResponse summary = payments.summary(id, s.waiter, null);
+        assertThat(summary.legacyUntracked()).isTrue();
+        assertMoney(summary.balanceDue(), "0.00");
+        assertMoney(summary.paidAmount(), "0.00");
+        assertMoney(summary.availableToPay(), "0.00");
+        assertMoney(summary.total(), "27.50");
+        assertThat(summary.payments()).isEmpty();
+        assertThat(summary.canClose()).isFalse();
+
+        // Nada é gravado: sem pagamentos fictícios e comanda inalterada.
+        assertThat(paymentRepository.findAllByOrder_IdOrderByCreatedAtAsc(id)).isEmpty();
+        OrderModel after = orderRepository.findById(id).orElseThrow();
+        assertThat(after.isServiceFeePercentageFrozen()).isFalse();
+        assertMoney(after.getTotalAmount(), "27.50");
+        assertThat(after.getStatus()).isEqualTo(OrderStatusEnum.CLOSED);
+
+        assertApiCode(() -> payments.registerCash(id, cash(null, "30.00"), s.owner, null),
+                OrderPaymentService.CODE_ORDER_NOT_OPEN);
+    }
+
+    @Test
+    void openAndT9ClosedOrdersKeepRealBalances() {
+        Shop s = shop();
+
+        // Aberta: saldo real, nunca marcada como antiga.
+        OrderModel open = s.open();
+        var openSummary = payments.summary(open.getId(), s.waiter, null);
+        assertThat(openSummary.legacyUntracked()).isFalse();
+        assertMoney(openSummary.balanceDue(), "27.50");
+
+        // Fechada na T9 com pagamento.
+        payments.registerCash(open.getId(), cash(null, "30.00"), s.waiter, null);
+        orderService.closeByOrderId(open.getId(), s.waiter, null);
+        var closed = payments.summary(open.getId(), s.waiter, null);
+        assertThat(closed.legacyUntracked()).isFalse();
+        assertMoney(closed.paidAmount(), "27.50");
+        assertMoney(closed.balanceDue(), "0.00");
+        assertThat(closed.payments()).hasSize(1);
+
+        // Fechada na T9 com total zero (sem itens e sem pagamentos): não é antiga.
+        UUID empty = orderService
+                .createOrderByCardId(s.card2.getCardCode(), s.table2.getId(), s.waiter, null).id();
+        orderService.closeByOrderId(empty, s.waiter, null);
+        var emptyClosed = payments.summary(empty, s.waiter, null);
+        assertThat(emptyClosed.legacyUntracked()).isFalse();
+        assertMoney(emptyClosed.total(), "0.00");
+        assertMoney(emptyClosed.balanceDue(), "0.00");
+    }
+
     // ---------- InfiniteTap e conciliação ----------
 
     @Test
