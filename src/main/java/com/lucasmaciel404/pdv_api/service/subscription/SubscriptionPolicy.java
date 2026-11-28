@@ -25,6 +25,14 @@ public final class SubscriptionPolicy {
     public static final Duration GRACE_PERIOD = Duration.ofDays(7);
 
     public static final String STATUS_NONE = "none";
+    public static final String STATUS_UNVERIFIED = "unverified";
+
+    /**
+     * Marco gravado pela V4 nas assinaturas migradas do usuário. Enquanto
+     * nenhum estado real da Stripe (evento ou sincronização) for aplicado, o
+     * status antigo não é confiável.
+     */
+    public static final Instant MIGRATION_MARKER = Instant.EPOCH;
 
     private static final Set<String> OPERATIONAL_STATUSES = Set.of("active", "trialing");
     private static final String PAST_DUE = "past_due";
@@ -35,6 +43,11 @@ public final class SubscriptionPolicy {
     public static SubscriptionState evaluate(EstablishmentSubscription subscription, Instant now) {
         if (subscription == null) {
             return new SubscriptionState(SubscriptionAccess.RESTRICTED, STATUS_NONE, null, null);
+        }
+
+        // Migrada e ainda não confirmada pela Stripe: não presume ACTIVE.
+        if (isUnverified(subscription)) {
+            return new SubscriptionState(SubscriptionAccess.RESTRICTED, STATUS_UNVERIFIED, null, null);
         }
 
         String status = subscription.getStripeStatus();
@@ -59,6 +72,10 @@ public final class SubscriptionPolicy {
 
         return new SubscriptionState(SubscriptionAccess.RESTRICTED, status, null,
                 subscription.getCurrentPeriodEnd());
+    }
+
+    public static boolean isUnverified(EstablishmentSubscription subscription) {
+        return MIGRATION_MARKER.equals(subscription.getStatusEventAt());
     }
 
     /** Estado calculado para exibição e para as regras de acesso. */

@@ -78,7 +78,8 @@ import static org.mockito.Mockito.when;
         "jwt.expiration=3600000",
         "stripe.secret-key=sk_test_dummy",
         "stripe.webhook-secret=whsec_dummy",
-        "resend.api.key=re_dummy"
+        "resend.api.key=re_dummy",
+        "stripe.plans=MONTHLY:price_monthly,YEARLY:price_yearly"
 })
 @Testcontainers(disabledWithoutDocker = true)
 class SubscriptionRestrictionsAndCheckoutTest {
@@ -216,7 +217,7 @@ class SubscriptionRestrictionsAndCheckoutTest {
     void restrictedStillAllowsManagingTheSubscription() {
         Shop s = shop("restricted");
 
-        String url = stripeService.createCheckoutSession(s.ownerEmail, "price_monthly", s.establishment.getId());
+        String url = stripeService.createCheckoutSession(s.ownerEmail, null, "price_monthly", s.establishment.getId());
 
         assertThat(url).startsWith("https://checkout.stripe.test");
     }
@@ -227,7 +228,7 @@ class SubscriptionRestrictionsAndCheckoutTest {
     void checkoutSendsTheEstablishmentWhenTheOwnerHasOne() {
         Shop s = shop("none");
 
-        stripeService.createCheckoutSession(s.ownerEmail, "price_monthly", null);
+        stripeService.createCheckoutSession(s.ownerEmail, null, "price_monthly", null);
 
         Map<String, String> metadata = capturedMetadata();
         assertThat(metadata).containsEntry("establishmentId", s.establishment.getId().toString())
@@ -240,22 +241,22 @@ class SubscriptionRestrictionsAndCheckoutTest {
         Shop b = shop("none");
 
         // WAITER não assina pelo estabelecimento.
-        assertThatThrownBy(() -> stripeService.createCheckoutSession(a.waiterEmail, "price_monthly", a.establishment.getId()))
+        assertThatThrownBy(() -> stripeService.createCheckoutSession(a.waiterEmail, null, "price_monthly", a.establishment.getId()))
                 .isInstanceOf(ResponseStatusException.class);
         // OWNER de A não assina por B.
-        assertThatThrownBy(() -> stripeService.createCheckoutSession(a.ownerEmail, "price_monthly", b.establishment.getId()))
+        assertThatThrownBy(() -> stripeService.createCheckoutSession(a.ownerEmail, null, "price_monthly", b.establishment.getId()))
                 .isInstanceOf(ResponseStatusException.class);
         // Estabelecimento já com assinatura operacional.
         Shop active = shop("active");
-        assertApiCode(() -> stripeService.createCheckoutSession(active.ownerEmail, "price_monthly", null),
+        assertApiCode(() -> stripeService.createCheckoutSession(active.ownerEmail, null, "price_monthly", null),
                 StripeService.CODE_SUBSCRIPTION_ALREADY_ACTIVE);
 
         // Dono de dois estabelecimentos precisa informar qual.
         Establishment second = establishment(a.owner, "Segundo");
-        assertApiCode(() -> stripeService.createCheckoutSession(a.ownerEmail, "price_monthly", null),
+        assertApiCode(() -> stripeService.createCheckoutSession(a.ownerEmail, null, "price_monthly", null),
                 "ESTABLISHMENT_CONTEXT_REQUIRED");
         clearInvocations(checkoutGateway);
-        stripeService.createCheckoutSession(a.ownerEmail, "price_monthly", second.getId());
+        stripeService.createCheckoutSession(a.ownerEmail, null, "price_monthly", second.getId());
         assertThat(capturedMetadata()).containsEntry("establishmentId", second.getId().toString());
     }
 
@@ -266,7 +267,7 @@ class SubscriptionRestrictionsAndCheckoutTest {
         UserModel owner = user("founder");
 
         // Checkout sem estabelecimento: só o dono no metadata.
-        stripeService.createCheckoutSession(owner.getEmail(), "price_monthly", null);
+        stripeService.createCheckoutSession(owner.getEmail(), null, "price_monthly", null);
         assertThat(capturedMetadata()).containsOnlyKeys("userId");
 
         // Webhook da assinatura criada: fica pendente de associação.

@@ -7,7 +7,14 @@ import org.springframework.stereotype.Component;
 @Component
 public class UserMapper {
 
-    public UserResponse toResponse(UserModel user) {
+    /**
+     * @param subscriptionActive campo legado mantido por compatibilidade com o
+     *                           Mobile, calculado a partir das assinaturas dos
+     *                           estabelecimentos (não da coluna antiga).
+     *                           subscriptionId e subscriptionDate seguem as
+     *                           colunas antigas e são apenas informativos.
+     */
+    public UserResponse toResponse(UserModel user, boolean subscriptionActive) {
         return new UserResponse(
                 user.getId(),
                 user.getName(),
@@ -15,7 +22,7 @@ public class UserMapper {
                 user.getRole(),
                 user.getStripeCustomerId(),
                 user.getSubscriptionId(),
-                user.getSubscriptionActive(),
+                subscriptionActive,
                 user.getSubscriptionDate()
         );
     }

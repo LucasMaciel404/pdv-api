@@ -32,7 +32,8 @@ public final class TestAccess {
     public static EstablishmentSubscriptionRepository activeSubscriptions() {
         EstablishmentSubscription active = new EstablishmentSubscription();
         active.setStripeStatus("active");
-        active.setStatusEventAt(Instant.EPOCH);
+        // Data real: Instant.EPOCH é o marcador de assinatura migrada não confirmada.
+        active.setStatusEventAt(Instant.parse("2026-01-01T00:00:00Z"));
 
         EstablishmentSubscriptionRepository repository = mock(EstablishmentSubscriptionRepository.class);
         when(repository.findByEstablishment_Id(any())).thenReturn(Optional.of(active));
@@ -54,15 +55,36 @@ public final class TestAccess {
             EstablishmentJoinRequestService joinRequestService,
             AccessService accessService
     ) {
+        return establishmentService(establishmentRepository, userEstablishmentRepository, userRepository,
+                joinRequestService, accessService, mock(EstablishmentSubscriptionRepository.class));
+    }
+
+    /** Com o repositório de assinaturas do teste (ex.: assinatura pendente do dono). */
+    public static EstablishmentService establishmentService(
+            EstablishmentRepository establishmentRepository,
+            UserEstablishmentRepository userEstablishmentRepository,
+            UserRepository userRepository,
+            EstablishmentJoinRequestService joinRequestService,
+            AccessService accessService,
+            EstablishmentSubscriptionRepository subscriptionRepository
+    ) {
         return new EstablishmentService(
                 establishmentRepository,
                 userEstablishmentRepository,
                 userRepository,
                 joinRequestService,
                 accessService,
-                mock(EstablishmentSubscriptionRepository.class),
+                subscriptionRepository,
                 mock(StripeSubscriptionSyncService.class),
                 Clock.systemUTC()
         );
+    }
+
+    /** Assinatura pendente ativa, para o dono criar o primeiro estabelecimento. */
+    public static EstablishmentSubscription activePending() {
+        EstablishmentSubscription pending = new EstablishmentSubscription();
+        pending.setStripeStatus("active");
+        pending.setStatusEventAt(Instant.parse("2026-01-01T00:00:00Z"));
+        return pending;
     }
 }

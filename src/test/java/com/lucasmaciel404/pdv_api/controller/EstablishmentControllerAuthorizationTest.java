@@ -51,6 +51,8 @@ class EstablishmentControllerAuthorizationTest {
     private UserEstablishmentRepository userEstablishmentRepository;
     private UserRepository userRepository;
     private EstablishmentJoinRequestService joinRequestService;
+    private final com.lucasmaciel404.pdv_api.repository.EstablishmentSubscriptionRepository pendingSubscriptions =
+            mock(com.lucasmaciel404.pdv_api.repository.EstablishmentSubscriptionRepository.class);
     private MockMvc mockMvc;
 
     private final UUID establishmentId = UUID.randomUUID();
@@ -80,7 +82,8 @@ class EstablishmentControllerAuthorizationTest {
                 userEstablishmentRepository,
                 userRepository,
                 joinRequestService,
-                accessService
+                accessService,
+                pendingSubscriptions
         );
 
         EstablishmentController controller = new EstablishmentController(
@@ -302,7 +305,9 @@ class EstablishmentControllerAuthorizationTest {
     @Test
     void createLinksOwnerInSameCallAndSecondMobileCallIsIdempotent() throws Exception {
         UserModel creator = user("creator@test.com");
-        creator.setSubscriptionActive(true);
+        // Assinatura pendente ativa (o indicador antigo do usuário não conta mais).
+        when(pendingSubscriptions.findByOwnerUser_IdAndEstablishmentIsNull(creator.getId()))
+                .thenReturn(List.of(com.lucasmaciel404.pdv_api.support.TestAccess.activePending()));
         UUID newId = UUID.randomUUID();
         Establishment[] created = new Establishment[1];
         UserEstablishment[] createdLink = new UserEstablishment[1];
@@ -355,7 +360,8 @@ class EstablishmentControllerAuthorizationTest {
     @Test
     void createWithoutSubscriptionStaysForbiddenAndCreatesNothing() throws Exception {
         UserModel creator = user("nosub@test.com");
-        creator.setSubscriptionActive(false);
+        // Mesmo com o indicador antigo ligado, sem assinatura real não cria.
+        creator.setSubscriptionActive(true);
 
         perform(post("/establishments")
                 .contentType(MediaType.APPLICATION_JSON)

@@ -130,6 +130,11 @@ Rollback: restaurar `pdv-backup.dump` ou remover a linha de baseline de
   `database/checks/V4-ambiguous-subscriptions.sql` (somente leitura).
 - Regras: carência de 7 dias em `past_due`; em RESTRICTED, bloqueio de novas
   comandas, novos itens e cadastro comercial (403 `SUBSCRIPTION_INACTIVE`).
+- Assinaturas migradas (`status_event_at` = 1970-01-01) ficam `unverified`
+  (RESTRICTED) até a Stripe confirmar o estado real: pelo próximo webhook, por
+  `POST /establishments/{id}/subscription/sync` (OWNER) ou na inicialização com
+  `STRIPE_LEGACY_SYNC_ON_STARTUP=true`. Falha na consulta não altera o estado.
+- Planos permitidos: `STRIPE_PLANS=MONTHLY:price_...,YEARLY:price_...`.
 
 ## Produção
 

@@ -47,14 +47,15 @@ public class EstablishmentService {
     public Establishment create(Establishment requestData, String email) {
         UserModel user = accessService.requireAuthenticatedUser(email);
 
-        // Assinatura pendente (feita antes do primeiro estabelecimento) ou o
-        // indicador legado do usuário autorizam a criação.
+        // Somente uma assinatura pendente operacional (feita antes do primeiro
+        // estabelecimento) autoriza a criação. O indicador antigo do usuário
+        // não é mais usado para autorização.
         Instant now = Instant.now(clock);
         boolean pendingOperational = subscriptionRepository
                 .findByOwnerUser_IdAndEstablishmentIsNull(user.getId()).stream()
                 .anyMatch(s -> SubscriptionPolicy.evaluate(s, now).operational());
 
-        if (!pendingOperational && !Boolean.TRUE.equals(user.getSubscriptionActive())) {
+        if (!pendingOperational) {
             return null;
         }
 

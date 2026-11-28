@@ -10,6 +10,7 @@ import com.lucasmaciel404.pdv_api.repository.UserRepository;
 import com.lucasmaciel404.pdv_api.security.AccessService;
 import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
 import com.lucasmaciel404.pdv_api.service.subscription.StripeCheckoutGateway;
+import com.lucasmaciel404.pdv_api.service.subscription.StripePlanCatalog;
 import com.lucasmaciel404.pdv_api.service.subscription.StripeSubscriptionSyncService;
 import com.lucasmaciel404.pdv_api.service.subscription.SubscriptionPolicy;
 import lombok.RequiredArgsConstructor;
@@ -36,6 +37,7 @@ public class StripeService {
     private final EstablishmentSubscriptionRepository subscriptionRepository;
     private final AccessService accessService;
     private final StripeCheckoutGateway checkoutGateway;
+    private final StripePlanCatalog planCatalog;
     private final Clock clock;
 
     /**
@@ -53,12 +55,11 @@ public class StripeService {
      * O metadata da sessão e da assinatura leva establishmentId e userId,
      * usados pelo webhook para associar a assinatura.
      */
-    public String createCheckoutSession(String email, String priceId, UUID establishmentId) {
+    public String createCheckoutSession(String email, String plan, String requestedPriceId, UUID establishmentId) {
         UserModel user = accessService.requireAuthenticatedUser(email);
 
-        if (priceId == null || priceId.isBlank()) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "BAD_REQUEST", "Informe o plano (priceId).");
-        }
+        // O priceId vem sempre da lista permitida do Backend.
+        String priceId = planCatalog.resolvePriceId(plan, requestedPriceId);
 
         UUID target = establishmentId != null
                 ? accessService.requireOwner(email, establishmentId).getEstablishment().getId()
@@ -68,7 +69,8 @@ public class StripeService {
             if (accessService.subscriptionState(target).operational()) {
                 throw alreadyActive();
             }
-        } else if (hasOperationalPending(user) || Boolean.TRUE.equals(user.getSubscriptionActive())) {
+        } else if (hasOperationalPending(user)) {
+            // Somente a assinatura (pendente) conta; o indicador antigo do usuário não.
             throw alreadyActive();
         }
 

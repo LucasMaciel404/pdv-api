@@ -15,6 +15,7 @@ import com.lucasmaciel404.pdv_api.repository.UserRepository;
 import com.lucasmaciel404.pdv_api.dto.request.RegisterUserRequest;
 import com.lucasmaciel404.pdv_api.dto.response.RegisterUserResponse;
 import com.lucasmaciel404.pdv_api.security.jwt.JwtUtil;
+import com.lucasmaciel404.pdv_api.service.subscription.OwnerSubscriptionSummary;
 import com.stripe.model.Customer;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -39,6 +40,7 @@ public class UserService {
     private final UserMapper userMapper;
     private final PasswordResetTokenRepository passwordResetTokenRepository;
     private final EmailService emailService;
+    private final OwnerSubscriptionSummary ownerSubscriptionSummary;
 
     public RegisterUserResponse registerUser(RegisterUserRequest request) {
 
@@ -95,7 +97,10 @@ public class UserService {
 
         String token = jwtUtil.generateToken(user.getEmail());
 
-        UserResponse userResponse = userMapper.toResponse(user);
+        UserResponse userResponse = userMapper.toResponse(
+                user,
+                ownerSubscriptionSummary.hasOperationalSubscription(user)
+        );
 
         return new LoginResponseDTO(
                 token,

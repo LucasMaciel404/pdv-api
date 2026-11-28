@@ -30,7 +30,8 @@ public class StripeController {
     public Map<String, String> createCheckout( @RequestBody CheckoutRequestDTO request, Authentication authentication) {
         String email = authentication.getName();
 
-        String sessionId = stripeService.createCheckoutSession(email, request.priceId(), request.establishmentId());
+        String sessionId = stripeService.createCheckoutSession(
+                email, request.plan(), request.priceId(), request.establishmentId());
 
         return Map.of("url", sessionId);
     }

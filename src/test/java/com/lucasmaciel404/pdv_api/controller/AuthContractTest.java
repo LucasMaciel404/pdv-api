@@ -68,7 +68,8 @@ class AuthContractTest {
                 encoder,
                 new UserMapper(),
                 mock(PasswordResetTokenRepository.class),
-                mock(EmailService.class)
+                mock(EmailService.class),
+                mock(com.lucasmaciel404.pdv_api.service.subscription.OwnerSubscriptionSummary.class)
         ));
         // Sem chamada real à Stripe nos testes.
         doReturn("cus_test").when(userService).createCustomer(anyString(), anyString());
