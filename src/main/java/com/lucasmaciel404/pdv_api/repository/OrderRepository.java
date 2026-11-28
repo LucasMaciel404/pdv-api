@@ -42,8 +42,9 @@ public interface OrderRepository extends JpaRepository<OrderModel, UUID> {
             OrderStatusEnum status
     );
 
+    /** Dashboard: comandas do estabelecimento fechadas no intervalo [start, end). */
     List<OrderModel>
-    findByEstablishment_IdAndStatusAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
+    findByEstablishment_IdAndStatusAndClosedAtGreaterThanEqualAndClosedAtLessThan(
             UUID establishmentId,
             OrderStatusEnum status,
             LocalDateTime start,

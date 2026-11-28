@@ -4,7 +4,6 @@ import com.lucasmaciel404.pdv_api.dto.request.AddItemsRequest;
 import com.lucasmaciel404.pdv_api.dto.response.CreateOrderRequest;
 import com.lucasmaciel404.pdv_api.dto.response.CreateOrderResponse;
 import com.lucasmaciel404.pdv_api.dto.response.GetOrderByCardIdResponse;
-import com.lucasmaciel404.pdv_api.model.OrderModel;
 import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
 import com.lucasmaciel404.pdv_api.service.OrderService;
 
@@ -63,14 +62,19 @@ public class OrderController {
         return ResponseEntity.status(201).body(response);
     }
 
+    /**
+     * Inclui itens (abre a comanda se preciso) e devolve a visão da comanda no
+     * mesmo formato de GET /order/by-card. O preço do item é sempre o do
+     * produto no servidor; {@code items[].price} enviado pelo cliente é ignorado.
+     */
     @PostMapping("/items")
-    public ResponseEntity<OrderModel> addItems(
+    public ResponseEntity<GetOrderByCardIdResponse> addItems(
             @RequestBody AddItemsRequest request,
             Authentication authentication,
             @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false)
             String establishmentId
     ) {
-        OrderModel response = orderService.addItemsToOrder(
+        GetOrderByCardIdResponse response = orderService.addItems(
                 request.cardCode(),
                 request.tableId(),
                 request.items(),

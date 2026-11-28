@@ -12,6 +12,7 @@ import com.lucasmaciel404.pdv_api.repository.OrderItemsRepository;
 import com.lucasmaciel404.pdv_api.repository.OrderRepository;
 import com.lucasmaciel404.pdv_api.repository.UserEstablishmentRepository;
 import com.lucasmaciel404.pdv_api.repository.UserRepository;
+import com.lucasmaciel404.pdv_api.service.payment.OrderTotals;
 import jakarta.transaction.Transactional;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -72,36 +73,44 @@ public class DashboardService {
         LocalDateTime start = startDate.atStartOfDay();
         LocalDateTime end = today.plusDays(1).atStartOfDay();
 
+        // Vendas finalizadas: comandas CLOSED pela data de fechamento. A receita
+        // é o total congelado no fechamento (subtotal + taxa efetivamente
+        // cobrada, já com a dispensa), nunca recalculado a partir dos produtos
+        // nem somado aos pagamentos. Comanda aberta (inclusive com pagamento
+        // PENDING ou DEVICE_REPORTED) não entra.
         List<OrderModel> orders =
                 orderRepository
-                        .findByEstablishment_IdAndStatusAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
+                        .findByEstablishment_IdAndStatusAndClosedAtGreaterThanEqualAndClosedAtLessThan(
                                 establishmentId,
                                 OrderStatusEnum.CLOSED,
                                 start,
                                 end
                         );
 
+        Map<UUID, List<OrderItemsModel>> itemsByOrder = new HashMap<>();
+        if (!orders.isEmpty()) {
+            orderItemsRepository
+                    .findAllByOrder_IdIn(orders.stream().map(OrderModel::getId).toList())
+                    .forEach(item -> itemsByOrder
+                            .computeIfAbsent(item.getOrder().getId(), id -> new ArrayList<>())
+                            .add(item));
+        }
+
         BigDecimal totalRevenue = BigDecimal.ZERO;
         Map<LocalDate, BigDecimal> revenueByDay = new HashMap<>();
         Map<UUID, ProductAccumulator> products = new HashMap<>();
 
         for (OrderModel order : orders) {
-            List<OrderItemsModel> items =
-                    orderItemsRepository.findAllByOrder_Id(order.getId());
+            List<OrderItemsModel> items = itemsByOrder.getOrDefault(order.getId(), List.of());
 
+            BigDecimal orderTotal = OrderTotals.of(order, items).total();
+            totalRevenue = totalRevenue.add(orderTotal);
+            revenueByDay.merge(order.getClosedAt().toLocalDate(), orderTotal, BigDecimal::add);
+
+            // Ranking de produtos: valor dos itens pelo preço congelado (sem a taxa).
             for (OrderItemsModel item : items) {
-                BigDecimal itemRevenue = item.getUnitPrice()
-                        .multiply(BigDecimal.valueOf(item.getQuantity()));
-
-                LocalDate orderDate = order.getCreatedAt().toLocalDate();
-
-                totalRevenue = totalRevenue.add(itemRevenue);
-
-                revenueByDay.merge(
-                        orderDate,
-                        itemRevenue,
-                        BigDecimal::add
-                );
+                BigDecimal itemRevenue = OrderTotals.money(item.getUnitPrice()
+                        .multiply(BigDecimal.valueOf(item.getQuantity())));
 
                 UUID productId = item.getProduct().getId();
 

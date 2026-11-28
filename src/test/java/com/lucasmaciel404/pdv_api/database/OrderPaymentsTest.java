@@ -1304,6 +1304,222 @@ class OrderPaymentsTest {
         assertThat(paymentRepository.findAllByOrder_IdOrderByCreatedAtAsc(order.getId())).isEmpty();
     }
 
+    // ---------- contratos do Mobile (MVP) ----------
+
+    @Autowired private com.lucasmaciel404.pdv_api.service.DashboardService dashboardService;
+    @Autowired private com.lucasmaciel404.pdv_api.service.TableService tableService;
+    @Autowired private com.lucasmaciel404.pdv_api.dto.mapper.TableMapper tableMapper;
+    @Autowired private com.lucasmaciel404.pdv_api.service.MeService meService;
+
+    @Test
+    void addItemsReturnsTheOrderViewWithFrozenPricesAndServerTotals() {
+        Shop s = shop();
+        var view = orderService.addItems(s.card1.getCardCode(), s.table1.getId(),
+                List.of(new PedidoDTO(s.beer.getId(), 2, new BigDecimal("0.01"))), s.waiter, null);
+
+        // Preço do cliente ignorado; totais do servidor (10% de taxa).
+        assertThat(view.tableNumber()).isEqualTo(1);
+        assertThat(view.status()).isEqualTo("OPEN");
+        assertThat(view.items()).singleElement().satisfies(i -> {
+            assertMoney(i.price(), "12.50");
+            assertThat(i.quantity()).isEqualTo(2);
+            assertThat(i.product().name()).isEqualTo("Cerveja");
+        });
+        assertMoney(view.subtotalAmount(), "25.00");
+        assertMoney(view.serviceFeeAmount(), "2.50");
+        assertMoney(view.totalAmount(), "27.50");
+        assertThat(view.serviceFeeWaived()).isFalse();
+
+        // Mudança posterior de preço não altera o item já incluído.
+        s.beer.setPrice(new BigDecimal("20.00"));
+        productRepository.save(s.beer);
+        var again = orderService.addItems(s.card1.getCardCode(), s.table1.getId(),
+                List.of(new PedidoDTO(s.snack.getId(), 1, null)), s.waiter, null);
+        assertThat(again.orderId()).isEqualTo(view.orderId());
+        assertThat(again.items()).hasSize(2)
+                .filteredOn(i -> i.product().name().equals("Cerveja"))
+                .singleElement().satisfies(i -> {
+                    assertMoney(i.price(), "12.50");
+                    assertMoney(i.product().unitPrice(), "20.00");
+                });
+        assertMoney(again.totalAmount(), "33.00");
+
+        // Mesmo formato e valores de GET /order/by-card e do resumo financeiro.
+        var byCard = orderService.getOrderByCardId(s.card1.getCardCode(), s.waiter, null);
+        assertThat(byCard.orderId()).isEqualTo(again.orderId());
+        assertThat(byCard.items()).extracting(i -> i.id()).containsExactlyInAnyOrderElementsOf(
+                again.items().stream().map(i -> i.id()).toList());
+        assertMoney(byCard.subtotalAmount(), again.subtotalAmount().toPlainString());
+        assertMoney(byCard.serviceFeeAmount(), again.serviceFeeAmount().toPlainString());
+        assertMoney(byCard.totalAmount(), again.totalAmount().toPlainString());
+        assertMoney(payments.summary(UUID.fromString(again.orderId()), s.owner, null).total(), "33.00");
+    }
+
+    @Test
+    void orderViewFollowsTheFrozenFeeAndTheWaiverLikeTheFinancialSummary() {
+        Shop s = shop();
+        OrderModel order = s.open();
+
+        // Primeiro pagamento congela 10%; mudar o padrão depois não muda a comanda.
+        payments.registerCash(order.getId(), cash("5.00", "5.00"), s.waiter, null);
+        s.establishment.setDefaultServiceFeePercentage(new BigDecimal("20.00"));
+        establishmentRepository.save(s.establishment);
+        var frozen = orderService.getOrderByCardId(s.card1.getCardCode(), s.waiter, null);
+        assertMoney(frozen.serviceFeePercentage(), "10.00");
+        assertMoney(frozen.totalAmount(), "27.50");
+        assertMoney(frozen.totalAmount(), payments.summary(order.getId(), s.owner, null).total().toPlainString());
+
+        // Dispensa da taxa (OWNER): a visão da comanda acompanha.
+        payments.setServiceFeeWaiver(order.getId(), true, s.owner, null);
+        var waived = orderService.getOrderByCardId(s.card1.getCardCode(), s.waiter, null);
+        assertThat(waived.serviceFeeWaived()).isTrue();
+        assertMoney(waived.serviceFeeAmount(), "0.00");
+        assertMoney(waived.totalAmount(), "25.00");
+        assertMoney(payments.summary(order.getId(), s.owner, null).total(), "25.00");
+    }
+
+    @Test
+    void tableListShowsOccupancyOnlyForTheOwnEstablishment() {
+        Shop s = shop();
+        Shop other = shop();
+        OrderModel order = s.open();
+        other.open();
+
+        var tables = tableService.findByEstablishmentId(s.establishment.getId(), s.waiter);
+        var openOrders = tableService.openOrdersByTable(tables);
+        var response = tables.stream().map(t -> tableMapper.toResponse(t, openOrders.get(t.getId()))).toList();
+
+        assertThat(response).extracting(r -> r.establishmentId()).containsOnly(s.establishment.getId());
+        assertThat(response).extracting(r -> r.id())
+                .containsExactlyInAnyOrder(s.table1.getId(), s.table2.getId());
+        assertThat(response).filteredOn(r -> r.id().equals(s.table1.getId())).singleElement().satisfies(r -> {
+            assertThat(r.occupied()).isTrue();
+            assertThat(r.openOrderId()).isEqualTo(order.getId());
+        });
+        assertThat(response).filteredOn(r -> r.id().equals(s.table2.getId())).singleElement().satisfies(r -> {
+            assertThat(r.occupied()).isFalse();
+            assertThat(r.openOrderId()).isNull();
+        });
+
+        // Comanda fechada não ocupa a mesa.
+        payments.registerCash(order.getId(), cash(null, "30.00"), s.waiter, null);
+        orderService.closeByOrderId(order.getId(), s.waiter, null);
+        assertThat(tableService.openOrdersByTable(tables)).doesNotContainKey(s.table1.getId());
+
+        // Mesas de outro estabelecimento: acesso negado.
+        assertThatThrownBy(() -> tableService.findByEstablishmentId(other.establishment.getId(), s.owner))
+                .isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test
+    void meReturnsTheSubscriptionStateOfEachMembership() {
+        Shop a = shop();
+        Shop b = shop();
+        Shop unrelated = shop();
+        // O OWNER de A também é WAITER em B, cuja assinatura foi cancelada.
+        UserModel dual = userRepository.findByEmail(a.owner).orElseThrow();
+        UserEstablishment link = new UserEstablishment();
+        link.setUser(dual);
+        link.setEstablishment(b.establishment);
+        link.setRole(UserRoleEnum.WAITER);
+        linkRepository.save(link);
+        jdbc.update("update establishment_subscriptions set stripe_status = 'canceled', status_event_at = now() "
+                + "where establishment_id = ?", b.establishment.getId());
+
+        var me = meService.getMe(a.owner);
+        assertThat(me.email()).isEqualTo(a.owner);
+        assertThat(me.establishments()).extracting(m -> m.establishmentId())
+                .containsExactlyInAnyOrder(a.establishment.getId(), b.establishment.getId())
+                .doesNotContain(unrelated.establishment.getId());
+        assertThat(me.establishments()).filteredOn(m -> m.establishmentId().equals(a.establishment.getId()))
+                .singleElement().satisfies(m -> {
+                    assertThat(m.role()).isEqualTo(UserRoleEnum.OWNER);
+                    assertThat(m.subscription().access())
+                            .isEqualTo(com.lucasmaciel404.pdv_api.service.subscription.SubscriptionAccess.OPERATIONAL);
+                });
+        assertThat(me.establishments()).filteredOn(m -> m.establishmentId().equals(b.establishment.getId()))
+                .singleElement().satisfies(m -> {
+                    assertThat(m.role()).isEqualTo(UserRoleEnum.WAITER);
+                    assertThat(m.subscription().access())
+                            .isEqualTo(com.lucasmaciel404.pdv_api.service.subscription.SubscriptionAccess.RESTRICTED);
+                    assertThat(m.subscription().stripeStatus()).isEqualTo("canceled");
+                });
+        assertThat(me.pendingSubscription()).isNull();
+        assertThat(me.toString()).doesNotContain("sub_").doesNotContain("not-used");
+
+        // O WAITER de B só vê o próprio vínculo.
+        assertThat(meService.getMe(b.waiter).establishments()).singleElement()
+                .satisfies(m -> assertThat(m.establishmentId()).isEqualTo(b.establishment.getId()));
+    }
+
+    @Test
+    void dashboardUsesFrozenTotalsGroupedByClosingDate() {
+        Shop s = shop();   // taxa de 10%
+
+        // 1) Com taxa, criada há 2 dias e fechada hoje: 27,50.
+        OrderModel o1 = s.open();
+        payments.registerCash(o1.getId(), cash(null, "30.00"), s.waiter, null);
+        orderService.closeByOrderId(o1.getId(), s.waiter, null);
+        jdbc.update("update orders set created_at = created_at - interval '2 days' where id = ?", o1.getId());
+
+        // 2) Taxa dispensada: 12,50 em vez de 13,75.
+        OrderModel o2 = s.openSecond();
+        payments.setServiceFeeWaiver(o2.getId(), true, s.owner, null);
+        payments.registerCash(o2.getId(), cash(null, "20.00"), s.waiter, null);
+        orderService.closeByOrderId(o2.getId(), s.waiter, null);
+
+        // 3) Parcial em dinheiro + InfiniteTap confirmado, fechada ontem: 27,50.
+        OrderModel o3 = s.open();
+        payments.registerCash(o3.getId(), cash("10.00", "10.00"), s.waiter, null);
+        reportedTap(o3, "17.50", "NSU-DASH", "AUT-DASH", s.owner);
+        payments.confirm(o3.getId(), paymentOf(o3, PaymentMethodEnum.INFINITEPAY_TAP), s.owner, null);
+        orderService.closeByOrderId(o3.getId(), s.owner, null);
+        jdbc.update("update orders set closed_at = closed_at - interval '1 day', created_at = created_at - interval '1 day' "
+                + "where id = ?", o3.getId());
+
+        // 4) Aberta com Tap PENDING: não é venda finalizada nem dinheiro recebido.
+        OrderModel o4 = s.openSecond();
+        payments.startTap(o4.getId(), debit(null, null), s.owner, null);
+
+        var today = dashboardService.getDashboard(s.establishment.getId(), "today", s.owner);
+        assertMoney(today.revenue(), "40.00");
+        assertThat(today.completedOrders()).isEqualTo(2);
+        assertMoney(today.averageTicket(), "20.00");
+
+        var week = dashboardService.getDashboard(s.establishment.getId(), "7d", s.owner);
+        assertMoney(week.revenue(), "67.50");
+        assertThat(week.completedOrders()).isEqualTo(3);
+        java.time.LocalDate now = java.time.LocalDate.now();
+        java.util.Map<String, BigDecimal> byDay = new java.util.HashMap<>();
+        week.salesByDay().forEach(d -> byDay.put(d.date(), d.revenue()));
+        assertMoney(byDay.get(now.toString()), "40.00");
+        assertMoney(byDay.get(now.minusDays(1).toString()), "27.50");
+        assertMoney(byDay.get(now.minusDays(2).toString()), "0.00");   // dia da criação de o1
+        // Produtos: quantidade e valor dos itens (sem taxa), sem a comanda aberta.
+        assertThat(week.topProducts()).singleElement().satisfies(p -> {
+            assertThat(p.name()).isEqualTo("Cerveja");
+            assertThat(p.quantity()).isEqualTo(5);
+            assertMoney(p.revenue(), "62.50");
+        });
+
+        // Sem taxa de serviço.
+        Shop noFee = shop();
+        noFee.establishment.setDefaultServiceFeePercentage(BigDecimal.ZERO);
+        establishmentRepository.save(noFee.establishment);
+        OrderModel o5 = noFee.open();
+        payments.registerCash(o5.getId(), cash(null, "25.00"), noFee.waiter, null);
+        orderService.closeByOrderId(o5.getId(), noFee.waiter, null);
+        var noFeeToday = dashboardService.getDashboard(noFee.establishment.getId(), "today", noFee.owner);
+        assertMoney(noFeeToday.revenue(), "25.00");
+        assertThat(noFeeToday.completedOrders()).isEqualTo(1);
+
+        // Somente o OWNER do próprio estabelecimento.
+        assertThatThrownBy(() -> dashboardService.getDashboard(s.establishment.getId(), "today", s.waiter))
+                .isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> dashboardService.getDashboard(s.establishment.getId(), "today", noFee.owner))
+                .isInstanceOf(ResponseStatusException.class);
+    }
+
     // ---------- helpers ----------
 
     private static TapDeviceReportRequest fullReport(UUID paymentId, String nsu, String document) {

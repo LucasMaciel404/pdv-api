@@ -215,8 +215,12 @@ class OrderAccessControlTest {
     void waiterAddsItemsToOwnEstablishmentOrder() throws Exception {
         perform(addItems("NFC-A", tableA.getId(), productA.getId()), waiterA)
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.id").value(orderA.getId().toString()))
-                .andExpect(jsonPath("$.status").value("OPEN"));
+                // Visão da comanda (mesmo formato de GET /order/by-card), não a entidade.
+                .andExpect(jsonPath("$.orderId").value(orderA.getId().toString()))
+                .andExpect(jsonPath("$.status").value("OPEN"))
+                .andExpect(jsonPath("$.tableNumber").value(1))
+                .andExpect(jsonPath("$.id").doesNotExist())
+                .andExpect(jsonPath("$.establishment").doesNotExist());
 
         verify(orderItemsRepository).saveAll(any());
     }

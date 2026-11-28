@@ -225,8 +225,16 @@ public class OrderService {
                         )
                 );
 
-        TableModel table = order.getTable();
+        return toOrderView(order);
+    }
 
+    /**
+     * Visão da comanda (GET /order/by-card e POST /order/items): itens com o
+     * preço congelado e totais pela mesma regra do resumo financeiro
+     * ({@link OrderTotals}: percentual congelado, dispensa da taxa e valores
+     * gravados no fechamento). Chamado dentro da transação do serviço.
+     */
+    private GetOrderByCardIdResponse toOrderView(OrderModel order) {
         List<OrderItemsModel> items =
                 orderItemsRepository.findAllByOrder_Id(order.getId());
 
@@ -234,32 +242,39 @@ public class OrderService {
                 .map(OrderItemMapper::toResponse)
                 .toList();
 
-        BigDecimal subtotalAmount = items.stream()
-                .map(item -> item.getUnitPrice()
-                        .multiply(BigDecimal.valueOf(item.getQuantity())))
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-
-        BigDecimal serviceFeePercentage = order.getEstablishment()
-                .getDefaultServiceFeePercentage();
-
-        BigDecimal serviceFeeAmount = subtotalAmount
-                .multiply(serviceFeePercentage)
-                .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
-
-        BigDecimal totalAmount = subtotalAmount.add(serviceFeeAmount);
+        OrderTotals totals = OrderTotals.of(order, items);
 
         return new GetOrderByCardIdResponse(
                 order.getId().toString(),
                 order.getStatus().name(),
-                table.getNumber(),
+                order.getTable().getNumber(),
                 itemResponses,
-                subtotalAmount,
-                serviceFeePercentage,
-                serviceFeeAmount,
-                totalAmount,
+                totals.subtotal(),
+                totals.serviceFeePercentage(),
+                totals.serviceFeeAmount(),
+                totals.total(),
                 order.getCreatedAt(),
-                order.getClosedAt()
+                order.getClosedAt(),
+                totals.serviceFeeWaived()
         );
+    }
+
+    /**
+     * POST /order/items: inclui os itens (mesma regra de
+     * {@link #addItemsToOrder}) e devolve a visão da comanda, na mesma
+     * transação, sem expor a entidade.
+     */
+    @Transactional
+    public GetOrderByCardIdResponse addItems(
+            String cardCode,
+            UUID tableId,
+            List<PedidoDTO> pedidos,
+            String email,
+            String establishmentHeader
+    ) {
+        OrderModel order = addItemsToOrder(cardCode, tableId, pedidos, email, establishmentHeader);
+        orderItemsRepository.flush();
+        return toOrderView(order);
     }
 
     /**

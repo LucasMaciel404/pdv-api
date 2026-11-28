@@ -1,7 +1,8 @@
 package com.lucasmaciel404.pdv_api.controller;
 
 import com.lucasmaciel404.pdv_api.dto.request.CardRequest;
-import com.lucasmaciel404.pdv_api.model.CardModel;
+import com.lucasmaciel404.pdv_api.dto.mapper.CardMapper;
+import com.lucasmaciel404.pdv_api.dto.response.CardResponse;
 import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
 import com.lucasmaciel404.pdv_api.service.CardService;
 import lombok.RequiredArgsConstructor;
@@ -25,7 +26,7 @@ public class CardController {
     private final CardService cardService;
 
     @GetMapping
-    public ResponseEntity<List<CardModel>> getCards(
+    public ResponseEntity<List<CardResponse>> getCards(
             Authentication authentication,
             @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false)
             String establishmentId
@@ -34,19 +35,19 @@ public class CardController {
                 cardService.getCardsByEstablishment(
                         authentication.getName(),
                         establishmentId
-                )
+                ).stream().map(CardMapper::toResponse).toList()
         );
     }
 
     @PostMapping
-    public ResponseEntity<CardModel> createCard(
+    public ResponseEntity<CardResponse> createCard(
             @RequestBody CardRequest card,
             Authentication authentication
     ) {
-        CardModel response = cardService.createCard(
+        CardResponse response = CardMapper.toResponse(cardService.createCard(
                 card,
                 authentication.getName()
-        );
+        ));
 
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }

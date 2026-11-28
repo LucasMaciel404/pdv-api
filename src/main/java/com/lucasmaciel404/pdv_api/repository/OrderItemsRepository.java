@@ -11,6 +11,9 @@ public interface OrderItemsRepository extends JpaRepository<OrderItemsModel, UUI
 
     List<OrderItemsModel> findAllByOrder_Id(UUID id);
 
+    /** Itens de várias comandas numa consulta (dashboard, sem N+1). */
+    List<OrderItemsModel> findAllByOrder_IdIn(java.util.Collection<UUID> orderIds);
+
     /** Item só é encontrado se o pedido dele pertence ao estabelecimento informado. */
     Optional<OrderItemsModel> findByIdAndOrder_Establishment_Id(
             UUID id,

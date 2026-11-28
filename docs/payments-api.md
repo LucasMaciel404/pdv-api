@@ -74,6 +74,57 @@ PUT /establishments/5a54.../infinitepay-config
 - `canClose`: comanda aberta, sem reservas e com saldo zero. `POST /order/close/{id}` responde 409 `BALANCE_DUE` caso contrário.
 - `legacyUntracked: true`: comanda fechada antes do módulo de pagamentos; `balanceDue` 0 e lista vazia.
 - O percentual da taxa fica congelado no primeiro pagamento.
+- O WAITER recebe os mesmos totais, mas `payments` traz só os pagamentos em dinheiro.
+
+### Formatos
+
+- Valores monetários: número JSON em reais com 2 casas (`27.50`), calculados pelo servidor com `HALF_UP`. Na entrada, no máximo 10 dígitos inteiros e 2 decimais; valores com mais casas voltam 400 `VALIDATION_ERROR`.
+- Percentuais: número de 0 a 100 com 2 casas (`10.00` = 10%).
+- Datas: ISO-8601. `createdAt`, `confirmedAt`, `rejectedAt` dos pagamentos são instantes em UTC (`2026-11-28T17:31:36.123Z`).
+- Estados de pagamento: `PENDING`, `DEVICE_REPORTED`, `CONFIRMED`, `REJECTED`, `CANCELED`. Só `CONFIRMED` quita; `PENDING` e `DEVICE_REPORTED` reservam.
+- Modalidade (`method`): `CASH`, `INFINITEPAY_TAP`. Provedor (`provider`): `MANUAL`, `INFINITEPAY`.
+- Erros seguem `{ status, code, message, path, timestamp, fields }`.
+
+### Objeto de pagamento (`payments[]` e `GET …/payments/{paymentId}`)
+
+```json
+{
+  "id": "…", "method": "INFINITEPAY_TAP", "provider": "INFINITEPAY", "status": "DEVICE_REPORTED",
+  "amount": 17.50, "receivedAmount": null, "changeAmount": null,
+  "transactionNsu": "…", "authorizationCode": "A1B2",
+  "createdByName": "Ana", "createdAt": "…", "confirmedAt": null, "rejectedAt": null, "rejectionReason": null,
+  "tapPaymentMethod": "CREDIT", "installments": 3, "reportedOrderId": "…", "cardBrand": "visa",
+  "deviceUserId": "…", "deviceAccessId": "…", "merchantHandle": "meu_bar",
+  "merchantDocumentMasked": "**********0144", "deviceWarning": null,
+  "sentHandle": "meu_bar", "sentDocNumberMasked": "**********0144",
+  "handleMatches": true, "documentMatches": true,
+  "deviceIncidents": []
+}
+```
+
+Dinheiro: `receivedAmount` e `changeAmount` preenchidos e os campos do Tap nulos. `deviceIncidents` só tem itens para Tap (veja o retorno do dispositivo).
+
+## Dispensa da taxa de serviço (OWNER)
+
+```http
+PUT /order/{orderId}/service-fee-waiver
+{ "waived": true }
+```
+
+- Dispensa (`true`) ou restaura (`false`) a taxa da comanda aberta; auditado (`SERVICE_FEE_WAIVED` / `SERVICE_FEE_RESTORED`).
+- Resposta: o resumo financeiro recalculado (`serviceFeeWaived`, `serviceFeeAmount` 0, `total`).
+- Erros: 403 WAITER; 409 `PAYMENTS_EXCEED_TOTAL` (o novo total ficaria abaixo do pago + reservado), `ORDER_NOT_OPEN`.
+
+## Fechamento (WAITER e OWNER)
+
+```http
+POST /order/close/{orderId}
+```
+
+- Só fecha com saldo zero e sem reservas (`canClose: true`): pagamentos `CONFIRMED` somam exatamente o total.
+- Congela subtotal, percentual, taxa e total; libera a mesa e o cartão. Resposta 204 sem corpo.
+- Erros: 409 `BALANCE_DUE` (saldo ou reserva); 409 `CONFLICT` se a comanda já não estiver aberta; 404 comanda de outro estabelecimento ou inexistente.
+- Fechar não registra pagamento: o Mobile registra os pagamentos antes e consulta `canClose`.
 
 ## Dinheiro
 
