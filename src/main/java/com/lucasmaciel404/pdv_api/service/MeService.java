@@ -2,6 +2,7 @@ package com.lucasmaciel404.pdv_api.service;
 
 import com.lucasmaciel404.pdv_api.dto.response.MeResponse;
 import com.lucasmaciel404.pdv_api.model.Establishment;
+import com.lucasmaciel404.pdv_api.model.EstablishmentSubscription;
 import com.lucasmaciel404.pdv_api.model.UserModel;
 import com.lucasmaciel404.pdv_api.repository.EstablishmentSubscriptionRepository;
 import com.lucasmaciel404.pdv_api.repository.UserEstablishmentRepository;
@@ -58,11 +59,20 @@ public class MeService {
                 ))
                 .toList();
 
+        MeResponse.Subscription pending = subscriptionRepository
+                .findByOwnerUser_IdAndEstablishmentIsNull(user.getId()).stream()
+                .max(Comparator.comparing(EstablishmentSubscription::getStatusEventAt))
+                .map(s -> SubscriptionPolicy.evaluate(s, now))
+                .map(state -> new MeResponse.Subscription(
+                        state.access(), state.stripeStatus(), state.graceEndsAt(), state.currentPeriodEnd()))
+                .orElse(null);
+
         return new MeResponse(
                 user.getId(),
                 user.getName(),
                 user.getEmail(),
-                memberships
+                memberships,
+                pending
         );
     }
 }

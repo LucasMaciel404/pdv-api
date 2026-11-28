@@ -20,6 +20,7 @@ import com.lucasmaciel404.pdv_api.repository.OrderItemsRepository;
 import com.lucasmaciel404.pdv_api.repository.OrderRepository;
 import com.lucasmaciel404.pdv_api.repository.ProductRepository;
 import com.lucasmaciel404.pdv_api.repository.TableRepository;
+import com.lucasmaciel404.pdv_api.security.AccessService;
 import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
@@ -47,6 +48,7 @@ public class OrderService {
     private final OrderItemsRepository orderItemsRepository;
     private final ProductRepository productRepository;
     private final EstablishmentContextResolver contextResolver;
+    private final AccessService accessService;
 
     public static final String CODE_CARD_INACTIVE = "CARD_INACTIVE";
     public static final String CODE_TABLE_INACTIVE = "TABLE_INACTIVE";
@@ -193,7 +195,10 @@ public class OrderService {
     /**
      * Consulta a comanda aberta de um cartão. A leitura não exige cartão
      * ativo, para que uma comanda aberta continue podendo ser resolvida.
+     * Transacional para carregar itens e produtos sem depender do
+     * open-in-view da requisição HTTP.
      */
+    @Transactional
     public GetOrderByCardIdResponse getOrderByCardId(
             String cardId,
             String email,
@@ -266,6 +271,8 @@ public class OrderService {
             String establishmentHeader
     ) {
         UUID establishmentId = requireOrderAccess(email, establishmentHeader);
+        // RESTRICTED: não abre comandas novas.
+        accessService.requireOperational(establishmentId);
 
         TableModel table = lockActiveTable(tableId, establishmentId, "Table not found");
 
@@ -286,6 +293,8 @@ public class OrderService {
             String establishmentHeader
     ) {
         UUID establishmentId = requireOrderAccess(email, establishmentHeader);
+        // RESTRICTED: não inclui itens, nem em comandas já abertas.
+        accessService.requireOperational(establishmentId);
 
         if (cardCode == null || cardCode.isBlank()) {
             throw new IllegalArgumentException("Card code is required.");

@@ -33,7 +33,7 @@ class AccessServiceTest {
     void setUp() {
         userRepository = mock(UserRepository.class);
         userEstablishmentRepository = mock(UserEstablishmentRepository.class);
-        accessService = new AccessService(userRepository, userEstablishmentRepository);
+        accessService = com.lucasmaciel404.pdv_api.support.TestAccess.accessService(userRepository, userEstablishmentRepository);
     }
 
     @Test

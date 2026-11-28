@@ -15,6 +15,7 @@ import com.lucasmaciel404.pdv_api.repository.OrderRepository;
 import com.lucasmaciel404.pdv_api.repository.TableRepository;
 import com.lucasmaciel404.pdv_api.repository.UserEstablishmentRepository;
 import com.lucasmaciel404.pdv_api.repository.UserRepository;
+import com.lucasmaciel404.pdv_api.security.AccessService;
 import jakarta.transaction.Transactional;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -35,6 +36,7 @@ public class TableService {
     private final UserRepository userRepository;
     private final UserEstablishmentRepository userEstablishmentRepository;
     private final OrderRepository orderRepository;
+    private final AccessService accessService;
 
     public TableService(
             TableRepository tableRepository,
@@ -42,7 +44,8 @@ public class TableService {
             EstablishmentRepository establishmentRepository,
             UserRepository userRepository,
             UserEstablishmentRepository userEstablishmentRepository,
-            OrderRepository orderRepository
+            OrderRepository orderRepository,
+            AccessService accessService
     ) {
         this.tableRepository = tableRepository;
         this.cardRepository = cardRepository;
@@ -50,6 +53,7 @@ public class TableService {
         this.userRepository = userRepository;
         this.userEstablishmentRepository = userEstablishmentRepository;
         this.orderRepository = orderRepository;
+        this.accessService = accessService;
     }
 
     private UserModel getAuthenticatedUser(String email) {
@@ -105,6 +109,9 @@ public class TableService {
                     "Estabelecimento inativo"
             );
         }
+
+        // Usado só por criar, alterar e desativar mesas: bloqueado em RESTRICTED.
+        accessService.requireOperational(establishmentId);
     }
 
     private TableModel getTableForUser(

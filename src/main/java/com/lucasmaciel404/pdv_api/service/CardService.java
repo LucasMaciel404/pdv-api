@@ -57,6 +57,7 @@ public class CardService {
                 accessService.requireMembership(email, establishment.getId()),
                 "Somente o proprietário pode gerenciar cartões"
         );
+        accessService.requireOperational(establishment.getId());
 
         Optional<CardModel> existingCard =
                 cardRepository.findByCardCodeAndEstablishmentId(
@@ -92,6 +93,7 @@ public class CardService {
                 contextResolver.resolve(email, establishmentHeader),
                 "Somente o proprietário pode desativar cartões"
         );
+        accessService.requireOperational(link.getEstablishment().getId());
 
         CardModel card = cardRepository
                 .findByIdAndEstablishmentId(

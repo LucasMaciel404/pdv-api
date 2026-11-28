@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -14,6 +15,9 @@ public interface EstablishmentSubscriptionRepository
         extends JpaRepository<EstablishmentSubscription, UUID> {
 
     Optional<EstablishmentSubscription> findByEstablishment_Id(UUID establishmentId);
+
+    /** Assinaturas do dono ainda sem estabelecimento (pendentes de associação). */
+    List<EstablishmentSubscription> findByOwnerUser_IdAndEstablishmentIsNull(UUID ownerUserId);
 
     /** Lock de escrita: dois eventos da mesma assinatura são aplicados em série. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)

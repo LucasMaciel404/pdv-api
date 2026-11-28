@@ -93,6 +93,7 @@ public class ProductService {
     @Transactional
     public ProductModel createProduct(ProductRequest request, String email) {
         requireOwner(email, request.establishment());
+        accessService.requireOperational(request.establishment());
 
         Establishment establishment = establishmentRepository
                 .findById(request.establishment())
@@ -124,6 +125,7 @@ public class ProductService {
         UUID establishmentId = requests.get(0).establishment();
 
         requireOwner(email, establishmentId);
+        accessService.requireOperational(establishmentId);
 
         if (requests.stream().anyMatch(
                 request -> !establishmentId.equals(request.establishment())
@@ -162,6 +164,7 @@ public class ProductService {
             String email
     ) {
         requireOwner(email, request.establishment());
+        accessService.requireOperational(request.establishment());
 
         ProductModel product = productRepository
                 .findByIdAndEstablishmentId(
@@ -196,6 +199,8 @@ public class ProductService {
                     "Somente o proprietário pode desativar produtos"
             );
         }
+
+        accessService.requireOperational(link.getEstablishment().getId());
 
         ProductModel product = productRepository
                 .findByIdAndEstablishmentId(

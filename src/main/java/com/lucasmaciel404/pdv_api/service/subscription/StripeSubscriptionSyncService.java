@@ -1,11 +1,16 @@
 package com.lucasmaciel404.pdv_api.service.subscription;
 
+import com.lucasmaciel404.pdv_api.dto.enums.model.UserRoleEnum;
 import com.lucasmaciel404.pdv_api.model.Establishment;
 import com.lucasmaciel404.pdv_api.model.EstablishmentSubscription;
 import com.lucasmaciel404.pdv_api.model.StripeEventRecord;
+import com.lucasmaciel404.pdv_api.model.UserEstablishment;
+import com.lucasmaciel404.pdv_api.model.UserModel;
 import com.lucasmaciel404.pdv_api.repository.EstablishmentRepository;
 import com.lucasmaciel404.pdv_api.repository.EstablishmentSubscriptionRepository;
 import com.lucasmaciel404.pdv_api.repository.StripeEventRecordRepository;
+import com.lucasmaciel404.pdv_api.repository.UserEstablishmentRepository;
+import com.lucasmaciel404.pdv_api.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -14,6 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -44,6 +50,7 @@ import java.util.UUID;
 public class StripeSubscriptionSyncService {
 
     public static final String METADATA_ESTABLISHMENT_ID = "establishmentId";
+    public static final String METADATA_USER_ID = "userId";
 
     private static final Logger LOGGER = LoggerFactory.getLogger(StripeSubscriptionSyncService.class);
     private static final String PAST_DUE = "past_due";
@@ -51,9 +58,11 @@ public class StripeSubscriptionSyncService {
     private final EstablishmentSubscriptionRepository subscriptionRepository;
     private final StripeEventRecordRepository eventRepository;
     private final EstablishmentRepository establishmentRepository;
+    private final UserRepository userRepository;
+    private final UserEstablishmentRepository userEstablishmentRepository;
     private final Clock clock;
 
-    public enum Outcome { APPLIED, ADJUSTED, IGNORED_OUT_OF_ORDER, DUPLICATE, UNMAPPED }
+    public enum Outcome { APPLIED, ADJUSTED, IGNORED_OUT_OF_ORDER, DUPLICATE, UNMAPPED, AMBIGUOUS }
 
     /** Dados da assinatura contidos no evento. */
     public record SubscriptionSnapshot(
@@ -62,8 +71,21 @@ public class StripeSubscriptionSyncService {
             String status,
             Instant currentPeriodEnd,
             boolean cancelAtPeriodEnd,
-            String establishmentIdMetadata
-    ) {}
+            String establishmentIdMetadata,
+            String userIdMetadata
+    ) {
+        public SubscriptionSnapshot(
+                String subscriptionId,
+                String customerId,
+                String status,
+                Instant currentPeriodEnd,
+                boolean cancelAtPeriodEnd,
+                String establishmentIdMetadata
+        ) {
+            this(subscriptionId, customerId, status, currentPeriodEnd, cancelAtPeriodEnd,
+                    establishmentIdMetadata, null);
+        }
+    }
 
     @Transactional
     public Outcome apply(String eventId, String eventType, Instant eventCreatedAt, SubscriptionSnapshot snapshot) {
@@ -76,6 +98,7 @@ public class StripeSubscriptionSyncService {
 
         Outcome outcome;
         if (existing.isPresent()) {
+            attachIfPending(existing.get(), snapshot);
             outcome = applyTo(existing.get(), eventCreatedAt, snapshot);
         } else {
             outcome = applyToNewOrReplaced(eventCreatedAt, snapshot);
@@ -87,10 +110,35 @@ public class StripeSubscriptionSyncService {
 
     private Outcome applyToNewOrReplaced(Instant eventCreatedAt, SubscriptionSnapshot snapshot) {
         Optional<Establishment> establishment = establishmentFromMetadata(snapshot);
+
         if (establishment.isEmpty()) {
-            LOGGER.warn("Assinatura Stripe {} sem estabelecimento associado; evento não aplicado.",
-                    snapshot.subscriptionId());
-            return Outcome.UNMAPPED;
+            Optional<UserModel> owner = ownerOf(snapshot);
+            if (owner.isEmpty()) {
+                LOGGER.warn("Assinatura Stripe {} sem estabelecimento nem dono conhecidos; evento não aplicado.",
+                        snapshot.subscriptionId());
+                return Outcome.UNMAPPED;
+            }
+
+            List<UserEstablishment> owned = ownedEstablishments(owner.get());
+
+            if (owned.size() > 1) {
+                // Sem atribuição arbitrária: revisão manual.
+                LOGGER.warn("Assinatura Stripe {} de dono com {} estabelecimentos; associação manual necessária.",
+                        snapshot.subscriptionId(), owned.size());
+                return Outcome.AMBIGUOUS;
+            }
+
+            if (owned.isEmpty()) {
+                // Assinou antes do primeiro estabelecimento: fica pendente.
+                EstablishmentSubscription pending = new EstablishmentSubscription();
+                pending.setOwnerUser(owner.get());
+                pending.setStripeSubscriptionId(snapshot.subscriptionId());
+                pending.setStripeStatus("new");
+                pending.setStatusEventAt(eventCreatedAt);
+                return applyTo(pending, eventCreatedAt, snapshot);
+            }
+
+            establishment = Optional.of(owned.getFirst().getEstablishment());
         }
 
         Optional<EstablishmentSubscription> current =
@@ -112,6 +160,7 @@ public class StripeSubscriptionSyncService {
 
         EstablishmentSubscription row = new EstablishmentSubscription();
         row.setEstablishment(establishment.get());
+        ownerOf(snapshot).ifPresent(row::setOwnerUser);
         row.setStripeSubscriptionId(snapshot.subscriptionId());
         row.setStripeStatus("new");
         row.setStatusEventAt(eventCreatedAt);
@@ -168,6 +217,65 @@ public class StripeSubscriptionSyncService {
         row.setUpdatedAt(Instant.now(clock));
         subscriptionRepository.save(row);
         return outcome;
+    }
+
+    /**
+     * Assinatura pendente que passa a ter estabelecimento no metadata: associa,
+     * desde que o estabelecimento ainda não tenha outra assinatura.
+     */
+    private void attachIfPending(EstablishmentSubscription row, SubscriptionSnapshot snapshot) {
+        if (row.getEstablishment() != null) {
+            return;
+        }
+        establishmentFromMetadata(snapshot)
+                .filter(e -> subscriptionRepository.findByEstablishment_Id(e.getId()).isEmpty())
+                .ifPresent(row::setEstablishment);
+    }
+
+    /**
+     * Associa ao estabelecimento recém-criado a única assinatura pendente do
+     * dono. Com mais de uma pendente, nada é presumido.
+     */
+    @Transactional
+    public Optional<EstablishmentSubscription> attachPendingTo(UserModel owner, Establishment establishment) {
+        List<EstablishmentSubscription> pending =
+                subscriptionRepository.findByOwnerUser_IdAndEstablishmentIsNull(owner.getId());
+
+        if (pending.size() != 1 || subscriptionRepository.findByEstablishment_Id(establishment.getId()).isPresent()) {
+            if (pending.size() > 1) {
+                LOGGER.warn("Dono {} tem {} assinaturas pendentes; associação manual necessária.",
+                        owner.getId(), pending.size());
+            }
+            return Optional.empty();
+        }
+
+        EstablishmentSubscription subscription = pending.getFirst();
+        subscription.setEstablishment(establishment);
+        subscription.setUpdatedAt(Instant.now(clock));
+        return Optional.of(subscriptionRepository.save(subscription));
+    }
+
+    private Optional<UserModel> ownerOf(SubscriptionSnapshot snapshot) {
+        if (snapshot.userIdMetadata() != null && !snapshot.userIdMetadata().isBlank()) {
+            try {
+                Optional<UserModel> byId = userRepository.findById(UUID.fromString(snapshot.userIdMetadata().trim()));
+                if (byId.isPresent()) {
+                    return byId;
+                }
+            } catch (IllegalArgumentException ignored) {
+                // metadata inválido: tenta pelo customer
+            }
+        }
+        if (snapshot.customerId() == null) {
+            return Optional.empty();
+        }
+        return userRepository.findByStripeCustomerId(snapshot.customerId());
+    }
+
+    private List<UserEstablishment> ownedEstablishments(UserModel owner) {
+        return userEstablishmentRepository.findAllByUser_Id(owner.getId()).stream()
+                .filter(link -> link.getRole() == UserRoleEnum.OWNER)
+                .toList();
     }
 
     private Optional<Establishment> establishmentFromMetadata(SubscriptionSnapshot snapshot) {

@@ -74,7 +74,8 @@ class BaselineHibernateValidateTest {
                 .containsExactly(
                         "V1__baseline.sql",
                         "V2__order_card_integrity.sql",
-                        "V3__establishment_subscription.sql"
+                        "V3__establishment_subscription.sql",
+                        "V4__migrate_legacy_subscriptions.sql"
                 );
         assertThat(flyway.info().pending()).isEmpty();
     }

@@ -8,7 +8,10 @@ import com.lucasmaciel404.pdv_api.repository.EstablishmentRepository;
 import com.lucasmaciel404.pdv_api.repository.UserEstablishmentRepository;
 import com.lucasmaciel404.pdv_api.repository.UserRepository;
 import com.lucasmaciel404.pdv_api.exception.ApiException;
+import com.lucasmaciel404.pdv_api.repository.EstablishmentSubscriptionRepository;
 import com.lucasmaciel404.pdv_api.security.AccessService;
+import com.lucasmaciel404.pdv_api.service.subscription.StripeSubscriptionSyncService;
+import com.lucasmaciel404.pdv_api.service.subscription.SubscriptionPolicy;
 import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
@@ -16,6 +19,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -29,6 +34,9 @@ public class EstablishmentService {
     private final UserRepository userRepository;
     private final EstablishmentJoinRequestService joinRequestService;
     private final AccessService accessService;
+    private final EstablishmentSubscriptionRepository subscriptionRepository;
+    private final StripeSubscriptionSyncService subscriptionSync;
+    private final Clock clock;
 
     /**
      * Cria o estabelecimento e o vínculo OWNER do usuário autenticado na
@@ -39,7 +47,14 @@ public class EstablishmentService {
     public Establishment create(Establishment requestData, String email) {
         UserModel user = accessService.requireAuthenticatedUser(email);
 
-        if (!Boolean.TRUE.equals(user.getSubscriptionActive())) {
+        // Assinatura pendente (feita antes do primeiro estabelecimento) ou o
+        // indicador legado do usuário autorizam a criação.
+        Instant now = Instant.now(clock);
+        boolean pendingOperational = subscriptionRepository
+                .findByOwnerUser_IdAndEstablishmentIsNull(user.getId()).stream()
+                .anyMatch(s -> SubscriptionPolicy.evaluate(s, now).operational());
+
+        if (!pendingOperational && !Boolean.TRUE.equals(user.getSubscriptionActive())) {
             return null;
         }
 
@@ -57,6 +72,9 @@ public class EstablishmentService {
         ownerLink.setEstablishment(saved);
         ownerLink.setRole(UserRoleEnum.OWNER);
         userEstablishmentRepository.save(ownerLink);
+
+        // A assinatura pendente única do dono passa a pertencer a este estabelecimento.
+        subscriptionSync.attachPendingTo(user, saved);
 
         return saved;
     }

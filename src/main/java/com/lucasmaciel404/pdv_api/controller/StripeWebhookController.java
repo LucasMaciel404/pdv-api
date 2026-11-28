@@ -194,6 +194,9 @@ public class StripeWebhookController {
                 Boolean.TRUE.equals(subscription.getCancelAtPeriodEnd()),
                 subscription.getMetadata() != null
                         ? subscription.getMetadata().get(StripeSubscriptionSyncService.METADATA_ESTABLISHMENT_ID)
+                        : null,
+                subscription.getMetadata() != null
+                        ? subscription.getMetadata().get(StripeSubscriptionSyncService.METADATA_USER_ID)
                         : null
         );
     }

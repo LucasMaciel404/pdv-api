@@ -83,6 +83,7 @@ class OrderTableCardIntegrityTest {
     @Autowired private TableRepository tableRepository;
     @Autowired private CardRepository cardRepository;
     @Autowired private ProductRepository productRepository;
+    @Autowired private com.lucasmaciel404.pdv_api.repository.EstablishmentSubscriptionRepository subscriptionRepository;
 
     // ---------- abertura e ocupação ----------
 
@@ -298,6 +299,16 @@ class OrderTableCardIntegrityTest {
         establishment.setName("Bar " + suffix);
         establishment.setDefaultServiceFeePercentage(BigDecimal.TEN);
         establishment = establishmentRepository.save(establishment);
+
+        // Assinatura ativa: este teste verifica mesa, cartão e comanda.
+        com.lucasmaciel404.pdv_api.model.EstablishmentSubscription subscription =
+                new com.lucasmaciel404.pdv_api.model.EstablishmentSubscription();
+        subscription.setEstablishment(establishment);
+        subscription.setStripeSubscriptionId("sub_" + suffix);
+        subscription.setStripeStatus("active");
+        subscription.setStatusEventAt(java.time.Instant.now());
+        subscription.setUpdatedAt(java.time.Instant.now());
+        subscriptionRepository.save(subscription);
 
         UserModel owner = new UserModel();
         owner.setName("Owner " + suffix);

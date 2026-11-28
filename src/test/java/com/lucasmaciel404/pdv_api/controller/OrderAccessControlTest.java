@@ -119,15 +119,15 @@ class OrderAccessControlTest {
         userRepository = mock(UserRepository.class);
         userEstablishmentRepository = mock(UserEstablishmentRepository.class);
 
-        AccessService accessService = new AccessService(userRepository, userEstablishmentRepository);
+        AccessService accessService = com.lucasmaciel404.pdv_api.support.TestAccess.accessService(userRepository, userEstablishmentRepository);
         EstablishmentContextResolver resolver =
                 new EstablishmentContextResolver(accessService, userEstablishmentRepository);
 
         OrderService orderService = new OrderService(
                 orderRepository, tableRepository, cardRepository,
-                orderItemsRepository, productRepository, resolver);
+                orderItemsRepository, productRepository, resolver, accessService);
 
-        EstablishmentService establishmentService = new EstablishmentService(
+        EstablishmentService establishmentService = com.lucasmaciel404.pdv_api.support.TestAccess.establishmentService(
                 mock(EstablishmentRepository.class),
                 userEstablishmentRepository,
                 userRepository,

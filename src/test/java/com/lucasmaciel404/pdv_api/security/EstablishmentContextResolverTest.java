@@ -37,7 +37,7 @@ class EstablishmentContextResolverTest {
         UserRepository userRepository = mock(UserRepository.class);
         userEstablishmentRepository = mock(UserEstablishmentRepository.class);
         resolver = new EstablishmentContextResolver(
-                new AccessService(userRepository, userEstablishmentRepository),
+                com.lucasmaciel404.pdv_api.support.TestAccess.accessService(userRepository, userEstablishmentRepository),
                 userEstablishmentRepository
         );
 

@@ -119,6 +119,18 @@ Rollback: restaurar `pdv-backup.dump` ou remover a linha de baseline de
 > vínculos nem os índices, e as comandas abertas deixariam de ser encontradas
 > pelo cartão.
 
+## V3 e V4: assinatura do estabelecimento
+
+- `V3__establishment_subscription.sql`: `establishment_subscriptions` (uma por
+  estabelecimento, ou pendente de associação com `owner_user_id`) e
+  `stripe_events` (idempotência do webhook).
+- `V4__migrate_legacy_subscriptions.sql`: migra `users.subscription_id` quando o
+  dono tem exatamente um estabelecimento OWNER; sem estabelecimento, fica
+  pendente; com mais de um, não migra. Revisão manual:
+  `database/checks/V4-ambiguous-subscriptions.sql` (somente leitura).
+- Regras: carência de 7 dias em `past_due`; em RESTRICTED, bloqueio de novas
+  comandas, novos itens e cadastro comercial (403 `SUBSCRIPTION_INACTIVE`).
+
 ## Produção
 
 1. Obter o dump de produção (abaixo).

@@ -15,7 +15,9 @@ public record MeResponse(
         UUID id,
         String name,
         String email,
-        List<Membership> establishments
+        List<Membership> establishments,
+        // Assinatura feita antes do primeiro estabelecimento, ainda não associada.
+        Subscription pendingSubscription
 ) {
     public record Membership(
             UUID establishmentId,

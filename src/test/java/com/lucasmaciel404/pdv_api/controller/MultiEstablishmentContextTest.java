@@ -96,7 +96,7 @@ class MultiEstablishmentContextTest {
         userEstablishmentRepository = mock(UserEstablishmentRepository.class);
         userRepository = mock(UserRepository.class);
 
-        AccessService accessService = new AccessService(userRepository, userEstablishmentRepository);
+        AccessService accessService = com.lucasmaciel404.pdv_api.support.TestAccess.accessService(userRepository, userEstablishmentRepository);
         EstablishmentContextResolver resolver =
                 new EstablishmentContextResolver(accessService, userEstablishmentRepository);
 
@@ -105,7 +105,7 @@ class MultiEstablishmentContextTest {
         CardService cardService = new CardService(
                 cardRepository, establishmentRepository, accessService, resolver,
                 mock(com.lucasmaciel404.pdv_api.repository.OrderRepository.class));
-        EstablishmentService establishmentService = new EstablishmentService(
+        EstablishmentService establishmentService = com.lucasmaciel404.pdv_api.support.TestAccess.establishmentService(
                 establishmentRepository,
                 userEstablishmentRepository,
                 userRepository,

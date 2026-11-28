@@ -89,14 +89,14 @@ class JoinRequestAccessControlTest {
         fakeLinks(userEstablishmentRepository);
         fakeJoinRequests(joinRepository);
 
-        AccessService accessService = new AccessService(userRepository, userEstablishmentRepository);
+        AccessService accessService = com.lucasmaciel404.pdv_api.support.TestAccess.accessService(userRepository, userEstablishmentRepository);
         EstablishmentContextResolver resolver =
                 new EstablishmentContextResolver(accessService, userEstablishmentRepository);
 
         EstablishmentJoinRequestService joinService = new EstablishmentJoinRequestService(
                 joinRepository, establishmentRepository, userEstablishmentRepository,
                 userRepository, accessService);
-        EstablishmentService establishmentService = new EstablishmentService(
+        EstablishmentService establishmentService = com.lucasmaciel404.pdv_api.support.TestAccess.establishmentService(
                 establishmentRepository, userEstablishmentRepository, userRepository,
                 joinService, accessService);
         EstablishmentUserLookupService lookupService = new EstablishmentUserLookupService(

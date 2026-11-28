@@ -5,13 +5,17 @@ import com.lucasmaciel404.pdv_api.exception.ApiException;
 import com.lucasmaciel404.pdv_api.exception.ErrorCodes;
 import com.lucasmaciel404.pdv_api.model.UserEstablishment;
 import com.lucasmaciel404.pdv_api.model.UserModel;
+import com.lucasmaciel404.pdv_api.repository.EstablishmentSubscriptionRepository;
 import com.lucasmaciel404.pdv_api.repository.UserEstablishmentRepository;
 import com.lucasmaciel404.pdv_api.repository.UserRepository;
+import com.lucasmaciel404.pdv_api.service.subscription.SubscriptionPolicy;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.util.UUID;
 
 /**
@@ -22,8 +26,44 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class AccessService {
 
+    public static final String CODE_SUBSCRIPTION_INACTIVE = "SUBSCRIPTION_INACTIVE";
+
     private final UserRepository userRepository;
     private final UserEstablishmentRepository userEstablishmentRepository;
+    private final EstablishmentSubscriptionRepository subscriptionRepository;
+    private final Clock clock;
+
+    /**
+     * Exige assinatura operacional (OPERATIONAL ou GRACE) para operações que
+     * geram consumo ou alteram o cadastro comercial: abrir comanda, incluir
+     * itens e cadastrar/alterar produtos, mesas e cartões.
+     *
+     * Em RESTRICTED continuam permitidos: consultas, dashboard, pagamento e
+     * fechamento de comandas já abertas e gerenciamento da assinatura. Esta
+     * verificação vem depois da de papel: as permissões de OWNER e WAITER não
+     * mudam.
+     */
+    public SubscriptionPolicy.SubscriptionState requireOperational(UUID establishmentId) {
+        SubscriptionPolicy.SubscriptionState state = subscriptionState(establishmentId);
+
+        if (!state.operational()) {
+            throw new ApiException(
+                    HttpStatus.FORBIDDEN,
+                    CODE_SUBSCRIPTION_INACTIVE,
+                    "Assinatura do estabelecimento inativa. Consultas e o fechamento de comandas abertas continuam disponíveis."
+            );
+        }
+
+        return state;
+    }
+
+    /** Estado da assinatura do estabelecimento, pelo relógio do servidor. */
+    public SubscriptionPolicy.SubscriptionState subscriptionState(UUID establishmentId) {
+        return SubscriptionPolicy.evaluate(
+                subscriptionRepository.findByEstablishment_Id(establishmentId).orElse(null),
+                Instant.now(clock)
+        );
+    }
 
     public UserModel requireAuthenticatedUser(String email) {
         UserModel user = userRepository.findByEmail(email)

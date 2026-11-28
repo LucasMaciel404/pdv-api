@@ -73,9 +73,9 @@ class EstablishmentControllerAuthorizationTest {
         joinRequestService = mock(EstablishmentJoinRequestService.class);
 
         AccessService accessService =
-                new AccessService(userRepository, userEstablishmentRepository);
+                com.lucasmaciel404.pdv_api.support.TestAccess.accessService(userRepository, userEstablishmentRepository);
 
-        EstablishmentService service = new EstablishmentService(
+        EstablishmentService service = com.lucasmaciel404.pdv_api.support.TestAccess.establishmentService(
                 establishmentRepository,
                 userEstablishmentRepository,
                 userRepository,
