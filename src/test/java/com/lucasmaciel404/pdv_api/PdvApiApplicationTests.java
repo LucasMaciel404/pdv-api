@@ -1,5 +1,6 @@
 package com.lucasmaciel404.pdv_api;
 
+import com.lucasmaciel404.pdv_api.database.TestPostgres;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -45,7 +46,7 @@ class PdvApiApplicationTests {
             Path.of("target", "schema-snapshots", "entities-schema.sql");
 
     @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:16-alpine");
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer(TestPostgres.IMAGE);
 
     @DynamicPropertySource
     static void datasource(DynamicPropertyRegistry registry) {

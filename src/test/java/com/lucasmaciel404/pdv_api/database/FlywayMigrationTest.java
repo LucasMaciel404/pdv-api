@@ -33,7 +33,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class FlywayMigrationTest {
 
     @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:16-alpine");
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer(TestPostgres.IMAGE);
 
     @Test
     void postgresContainerStartsAndAcceptsConnections() throws SQLException {
@@ -43,7 +43,7 @@ class FlywayMigrationTest {
              Statement statement = connection.createStatement();
              ResultSet result = statement.executeQuery("SELECT version()")) {
             assertThat(result.next()).isTrue();
-            assertThat(result.getString(1)).startsWith("PostgreSQL 16");
+            assertThat(result.getString(1)).startsWith(TestPostgres.EXPECTED_VERSION + " ");
         }
     }
 
