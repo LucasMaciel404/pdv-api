@@ -35,6 +35,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -330,7 +331,7 @@ class EstablishmentControllerAuthorizationTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"id\":\"" + establishmentId + "\",\"name\":\"Novo Bar\","
                         + "\"defaultServiceFeePercentage\":10}"), creator)
-                .andExpect(status().isOk())
+                .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.id").value(newId.toString()))
                 .andExpect(jsonPath("$.name").value("Novo Bar"))
                 .andExpect(jsonPath("$.active").value(true));
@@ -366,7 +367,8 @@ class EstablishmentControllerAuthorizationTest {
         perform(post("/establishments")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"name\":\"Sem Assinatura\"}"), creator)
-                .andExpect(status().isForbidden());
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("SUBSCRIPTION_REQUIRED"));
 
         verify(establishmentRepository, never()).save(any());
         verify(userEstablishmentRepository, never()).save(any());
@@ -458,6 +460,78 @@ class EstablishmentControllerAuthorizationTest {
 
         assertThat(establishment.getName()).isEqualTo("Bar do Teste");
         assertThat(establishment.getActive()).isTrue();
+    }
+
+    // ---------- correções da auditoria da API ----------
+
+    @Test
+    void createValidatesNameAndServiceFeeRange() throws Exception {
+        UserModel creator = user("valid@test.com");
+        for (String body : List.of("{\"defaultServiceFeePercentage\":10}", "{\"name\":\"  \"}",
+                "{\"name\":\"Bar\",\"defaultServiceFeePercentage\":-1}",
+                "{\"name\":\"Bar\",\"defaultServiceFeePercentage\":100.01}",
+                "{\"name\":\"Bar\",\"defaultServiceFeePercentage\":10.123}")) {
+            perform(post("/establishments").contentType(MediaType.APPLICATION_JSON).content(body), creator)
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+        }
+        verify(establishmentRepository, never()).save(any());
+    }
+
+    @Test
+    void updateWithoutActiveKeepsTheCurrentValue() throws Exception {
+        when(establishmentRepository.save(any(Establishment.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        perform(put("/establishments/" + establishmentId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"Só o nome\"}"), owner)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value("Só o nome"))
+                .andExpect(jsonPath("$.active").value(true));
+        assertThat(establishment.getActive()).isTrue();
+
+        perform(put("/establishments/" + establishmentId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"\"}"), owner)
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void findAllListsOnlyActiveEstablishments() throws Exception {
+        when(establishmentRepository.findByActiveTrueOrderByNameAsc()).thenReturn(List.of(establishment));
+
+        perform(get("/establishments"), outsider)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.establishments[0].id").value(establishmentId.toString()))
+                .andExpect(jsonPath("$.establishments.length()").value(1));
+        verify(establishmentRepository, never()).findAll();
+    }
+
+    @Test
+    void findByIdRequiresMembershipAndUnknownIs404() throws Exception {
+        perform(get("/establishments/" + establishmentId), owner).andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value("Bar do Teste"));
+        perform(get("/establishments/" + establishmentId), waiter).andExpect(status().isOk());
+        perform(get("/establishments/" + establishmentId), outsider).andExpect(status().isForbidden());
+
+        UUID unknown = UUID.randomUUID();
+        when(establishmentRepository.findById(unknown)).thenReturn(Optional.empty());
+        perform(get("/establishments/" + unknown), owner)
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
+    }
+
+    @Test
+    void waiterRoleCheckIsOnlyForTheUserOrTheOwner() throws Exception {
+        String path = "/establishments/establishment/" + establishmentId + "/user/" + waiter.getId() + "/waiter";
+        when(userEstablishmentRepository.existsByUser_IdAndEstablishment_IdAndRole(
+                waiter.getId(), establishmentId, UserRoleEnum.WAITER)).thenReturn(true);
+
+        perform(get(path), waiter).andExpect(status().isOk());
+        perform(get(path), owner).andExpect(status().isOk());
+        perform(get(path), outsider).andExpect(status().isForbidden());
+        perform(get(path), ownerB).andExpect(status().isForbidden());
     }
 
     private void assertEstablishmentBUntouched() {

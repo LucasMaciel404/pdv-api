@@ -7,4 +7,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface EstablishmentRepository extends JpaRepository<Establishment, UUID> {
+
+    /** Busca do fluxo de entrada: somente estabelecimentos ativos, por nome. */
+    java.util.List<Establishment> findByActiveTrueOrderByNameAsc();
 }

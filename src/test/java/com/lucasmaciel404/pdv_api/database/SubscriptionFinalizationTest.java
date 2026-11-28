@@ -120,6 +120,16 @@ class SubscriptionFinalizationTest {
     }
 
     @Test
+    void portalWithoutStripeCustomerIs409InsteadOf500() {
+        Shop s = shop();
+        s.owner.setStripeCustomerId(null);
+        userRepository.save(s.owner);
+
+        assertApiCode(() -> stripeService.createPortalSession(s.owner.getEmail()),
+                StripeService.CODE_STRIPE_CUSTOMER_MISSING);
+    }
+
+    @Test
     void priceIdOutsideTheAllowlistIsRejectedWithoutCallingStripe() {
         Shop s = shop();
 

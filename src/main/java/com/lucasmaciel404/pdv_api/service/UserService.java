@@ -33,6 +33,8 @@ import java.util.UUID;
 @Service
 @RequiredArgsConstructor
 public class UserService {
+    public static final String CODE_STRIPE_UNAVAILABLE = "STRIPE_UNAVAILABLE";
+
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtUtil jwtUtil;
@@ -108,10 +110,17 @@ public class UserService {
         );
     }
 
+    /**
+     * Sempre termina com 200, exista ou não o e-mail, para não revelar quais
+     * e-mails estão cadastrados. Só gera e envia o token se o usuário existir.
+     */
     public void forgotPassword(ForgotPasswordRequestDTO request) {
 
-        UserModel user = userRepository.findByEmail(request.email())
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        Optional<UserModel> found = userRepository.findByEmail(request.email());
+        if (found.isEmpty()) {
+            return;
+        }
+        UserModel user = found.get();
 
         String token = UUID.randomUUID().toString();
 
@@ -172,7 +181,12 @@ public class UserService {
             return customer.getId();
 
         } catch (Exception e) {
-            throw new RuntimeException("Erro ao criar customer no Stripe", e);
+            // Nada é gravado: o usuário só é salvo depois do cliente Stripe.
+            throw new ApiException(
+                    HttpStatus.BAD_GATEWAY,
+                    CODE_STRIPE_UNAVAILABLE,
+                    "Não foi possível concluir o cadastro agora. Tente novamente em instantes."
+            );
         }
     }
 

@@ -1,6 +1,6 @@
 # Contratos usados pelo Mobile (MVP)
 
-Complementa [payments-api.md](payments-api.md), que cobre o resumo financeiro, pagamentos, InfiniteTap, dispensa de taxa e fechamento.
+Referência completa de todas as rotas: [api-reference.md](api-reference.md). Complementa [payments-api.md](payments-api.md), que cobre o resumo financeiro, pagamentos, InfiniteTap, dispensa de taxa e fechamento.
 
 Regras gerais:
 - Autenticação: `Authorization: Bearer <jwt>`. Com mais de um vínculo, envie `X-Establishment-Id`; sem ele, a API responde 400 `ESTABLISHMENT_CONTEXT_REQUIRED`.

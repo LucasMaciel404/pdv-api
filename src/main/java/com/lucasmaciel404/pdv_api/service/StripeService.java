@@ -118,13 +118,13 @@ public class StripeService {
 
     public String createPortalSession(String email) {
 
-        UserModel user = userRepository.findByEmail(email)
-                .orElseThrow(() -> new RuntimeException("Usuário não encontrado"));
+        UserModel user = accessService.requireAuthenticatedUser(email);
 
         String customerId = user.getStripeCustomerId();
 
-        if (customerId == null || customerId.isEmpty()) {
-            throw new RuntimeException("Usuário sem customerId no Stripe");
+        if (customerId == null || customerId.isBlank()) {
+            throw new ApiException(HttpStatus.CONFLICT, CODE_STRIPE_CUSTOMER_MISSING,
+                    "Usuário sem cadastro de cliente na Stripe.");
         }
 
         try {
@@ -138,7 +138,8 @@ public class StripeService {
             return session.getUrl();
 
         } catch (Exception e) {
-            throw new RuntimeException("Erro ao criar portal", e);
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "STRIPE_UNAVAILABLE",
+                    "Não foi possível abrir o portal de assinatura agora. Tente novamente.");
         }
     }
 }

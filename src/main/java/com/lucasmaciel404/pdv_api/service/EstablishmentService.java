@@ -13,6 +13,7 @@ import com.lucasmaciel404.pdv_api.security.AccessService;
 import com.lucasmaciel404.pdv_api.service.subscription.StripeSubscriptionSyncService;
 import com.lucasmaciel404.pdv_api.service.subscription.SubscriptionPolicy;
 import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
+import jakarta.persistence.EntityNotFoundException;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -28,6 +29,8 @@ import java.util.UUID;
 @Service
 @RequiredArgsConstructor
 public class EstablishmentService {
+
+    public static final String CODE_SUBSCRIPTION_REQUIRED = "SUBSCRIPTION_REQUIRED";
 
     private final EstablishmentRepository establishmentRepository;
     private final UserEstablishmentRepository userEstablishmentRepository;
@@ -56,7 +59,11 @@ public class EstablishmentService {
                 .anyMatch(s -> SubscriptionPolicy.evaluate(s, now).operational());
 
         if (!pendingOperational) {
-            return null;
+            throw new ApiException(
+                    HttpStatus.FORBIDDEN,
+                    CODE_SUBSCRIPTION_REQUIRED,
+                    "Para criar um estabelecimento, conclua antes a assinatura."
+            );
         }
 
         Establishment establishment = new Establishment();
@@ -80,15 +87,32 @@ public class EstablishmentService {
         return saved;
     }
 
-    public List<Establishment> findAll() {
-        return establishmentRepository.findAll();
+    /** Busca do fluxo de entrada: somente estabelecimentos ativos. */
+    public List<Establishment> findAllActive() {
+        return establishmentRepository.findByActiveTrueOrderByNameAsc();
     }
 
     public Establishment findById(UUID id) {
         return establishmentRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Establishment not found"));
+                .orElseThrow(() -> new EntityNotFoundException("Estabelecimento não encontrado"));
     }
 
+    /** Estabelecimento para quem tem vínculo com ele (OWNER ou WAITER). */
+    public Establishment findForMember(UUID id, String email) {
+        Establishment establishment = findById(id);
+        accessService.requireMembership(email, id);
+        return establishment;
+    }
+
+    /** O próprio usuário ou o OWNER do estabelecimento; os demais recebem 403. */
+    public void requireSelfOrOwner(UUID userId, UUID establishmentId, String email) {
+        UserModel requester = accessService.requireAuthenticatedUser(email);
+        if (!requester.getId().equals(userId)) {
+            accessService.requireOwner(email, establishmentId);
+        }
+    }
+
+    /** {@code active} nulo mantém o valor atual. */
     @Transactional
     public Establishment update(UUID id, Establishment updatedData, String email) {
         accessService.requireOwner(email, id);
@@ -96,7 +120,9 @@ public class EstablishmentService {
         Establishment establishment = findById(id);
 
         establishment.setName(updatedData.getName());
-        establishment.setActive(updatedData.getActive());
+        if (updatedData.getActive() != null) {
+            establishment.setActive(updatedData.getActive());
+        }
 
         return establishmentRepository.save(establishment);
     }

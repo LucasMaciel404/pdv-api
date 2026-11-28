@@ -49,6 +49,8 @@ class AuthContractTest {
 
     private UserRepository userRepository;
     private UserService userService;
+    private EmailService emailService;
+    private PasswordResetTokenRepository resetTokens;
     private LoginRateLimitService rateLimitService;
     private MockMvc mockMvc;
     private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder(4);
@@ -61,14 +63,16 @@ class AuthContractTest {
 
         JwtUtil jwtUtil = new JwtUtil("test-secret-with-at-least-256-bits-0123456789abcdef", 60_000);
 
+        emailService = mock(EmailService.class);
+        resetTokens = mock(PasswordResetTokenRepository.class);
         userService = spy(new UserService(
                 userRepository,
                 encoder,
                 jwtUtil,
                 encoder,
                 new UserMapper(),
-                mock(PasswordResetTokenRepository.class),
-                mock(EmailService.class),
+                resetTokens,
+                emailService,
                 mock(com.lucasmaciel404.pdv_api.service.subscription.OwnerSubscriptionSummary.class)
         ));
         // Sem chamada real à Stripe nos testes.
@@ -176,6 +180,41 @@ class AuthContractTest {
     void invalidLoginPayloadIs400() throws Exception {
         assertError(login("{\"email\":\"\",\"password\":\"\"}"), 400, "VALIDATION_ERROR", "/auth/login")
                 .andExpect(jsonPath("$.fields[*].field", hasItems("email", "password")));
+    }
+
+    @Test
+    void forgotPasswordDoesNotRevealWhetherTheEmailExists() throws Exception {
+        UserModel known = new UserModel();
+        known.setId(UUID.randomUUID());
+        known.setEmail("known@test.com");
+        when(userRepository.findByEmail("known@test.com")).thenReturn(java.util.Optional.of(known));
+        when(userRepository.findByEmail("unknown@test.com")).thenReturn(java.util.Optional.empty());
+
+        for (String email : new String[]{"unknown@test.com", "known@test.com"}) {
+            mockMvc.perform(post("/auth/forgot-password")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"email\":\"" + email + "\"}"))
+                    .andExpect(status().isOk());
+        }
+        // Só o e-mail cadastrado recebe token.
+        verify(emailService, org.mockito.Mockito.times(1)).sendPasswordResetEmail(anyString(), anyString());
+        verify(emailService).sendPasswordResetEmail(org.mockito.ArgumentMatchers.eq("known@test.com"), anyString());
+        verify(resetTokens, org.mockito.Mockito.times(1)).save(any());
+    }
+
+    @Test
+    void stripeFailureOnRegistrationIs502AndSavesNothing() throws Exception {
+        // Chamada real ao método: sem chave da Stripe, o SDK falha antes de qualquer rede.
+        org.mockito.Mockito.doCallRealMethod().when(userService).createCustomer(anyString(), anyString());
+        String previousKey = com.stripe.Stripe.apiKey;
+        com.stripe.Stripe.apiKey = null;
+        try {
+            assertError(register("{\"name\":\"Ana\",\"email\":\"stripe-down@test.com\",\"password\":\""
+                    + PASSWORD + "\"}"), 502, "STRIPE_UNAVAILABLE", "/auth/register");
+        } finally {
+            com.stripe.Stripe.apiKey = previousKey;
+        }
+        verify(userRepository, never()).save(any(UserModel.class));
     }
 
     @Test

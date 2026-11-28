@@ -2,6 +2,9 @@ package com.lucasmaciel404.pdv_api.controller;
 
 import com.lucasmaciel404.pdv_api.dto.enums.model.UserRoleEnum;
 import com.lucasmaciel404.pdv_api.dto.request.AddUserToEstablishmentRequest;
+import com.lucasmaciel404.pdv_api.dto.request.CreateEstablishmentRequest;
+import com.lucasmaciel404.pdv_api.dto.request.UpdateEstablishmentRequest;
+import jakarta.validation.Valid;
 import com.lucasmaciel404.pdv_api.dto.response.AddUserToEstablishmentResponse;
 import com.lucasmaciel404.pdv_api.dto.response.CreateEstablishmentResponse;
 import com.lucasmaciel404.pdv_api.dto.response.FindAllEstablishmentsResponse;
@@ -32,20 +35,22 @@ public class EstablishmentController {
     private final EstablishmentMapper establishmentMapper;
     private final UserEstablishmentRepository userEstablishmentRepository;
 
+    /**
+     * Cria o estabelecimento e o vínculo OWNER. 201; sem assinatura pendente
+     * operacional, 403 SUBSCRIPTION_REQUIRED.
+     */
     @PostMapping
     public ResponseEntity<CreateEstablishmentResponse> create(
-            @RequestBody Establishment establishment,
+            @Valid @RequestBody CreateEstablishmentRequest request,
             Authentication authentication
     ) {
-        String gmail = authentication.getName();
+        Establishment data = new Establishment();
+        data.setName(request.name().trim());
+        data.setDefaultServiceFeePercentage(request.defaultServiceFeePercentage());
 
-        Establishment created = establishmentService.create(establishment, gmail);
+        Establishment created = establishmentService.create(data, authentication.getName());
 
-        if (created == null) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
-        }
-
-        return ResponseEntity.ok(
+        return ResponseEntity.status(HttpStatus.CREATED).body(
                 establishmentMapper.toCreateResponse(created)
         );
     }
@@ -70,20 +75,26 @@ public class EstablishmentController {
         return ResponseEntity.ok(response);
     }
 
+    /**
+     * Busca usada para pedir entrada como funcionário: somente
+     * estabelecimentos ativos, com id, nome, active e createdAt.
+     */
     @GetMapping
     public ResponseEntity<FindAllEstablishmentsResponse> findAll() {
-        List<Establishment> establishments = establishmentService.findAll();
+        List<Establishment> establishments = establishmentService.findAllActive();
 
         return ResponseEntity.ok(
                 establishmentMapper.toFindAllResponse(establishments)
         );
     }
 
+    /** Somente quem tem vínculo (OWNER ou WAITER). Inexistente: 404. */
     @GetMapping("/{id}")
     public ResponseEntity<FindEstablishmentByIdResponse> findById(
-            @PathVariable UUID id
+            @PathVariable UUID id,
+            Authentication authentication
     ) {
-        Establishment establishment = establishmentService.findById(id);
+        Establishment establishment = establishmentService.findForMember(id, authentication.getName());
 
         return ResponseEntity.ok(
                 establishmentMapper.toFindByIdResponse(establishment)
@@ -109,15 +120,20 @@ public class EstablishmentController {
         );
     }
 
+    /** OWNER. {@code active} ausente mantém o valor atual. */
     @PutMapping("/{id}")
     public ResponseEntity<UpdateEstablishmentResponse> update(
             @PathVariable UUID id,
-            @RequestBody Establishment establishment,
+            @Valid @RequestBody UpdateEstablishmentRequest request,
             Authentication authentication
     ) {
+        Establishment data = new Establishment();
+        data.setName(request.name().trim());
+        data.setActive(request.active());
+
         Establishment updated = establishmentService.update(
                 id,
-                establishment,
+                data,
                 authentication.getName()
         );
 
@@ -135,11 +151,15 @@ public class EstablishmentController {
 
         return ResponseEntity.noContent().build();
     }
+    /** Só o próprio usuário ou o OWNER do estabelecimento (403 para os demais). */
     @GetMapping("/establishment/{establishmentId}/user/{userId}/waiter")
     public ResponseEntity<Boolean> hasWaiterRole(
             @PathVariable UUID establishmentId,
-            @PathVariable UUID userId
+            @PathVariable UUID userId,
+            Authentication authentication
     ) {
+        establishmentService.requireSelfOrOwner(userId, establishmentId, authentication.getName());
+
         boolean accepted = userEstablishmentRepository
                 .existsByUser_IdAndEstablishment_IdAndRole(
                         userId,
