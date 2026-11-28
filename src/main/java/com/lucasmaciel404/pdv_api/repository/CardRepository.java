@@ -7,8 +7,11 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+/**
+ * Cartões sempre são buscados dentro de um estabelecimento. Não existe busca
+ * global por código: o mesmo código não pode alcançar outro estabelecimento.
+ */
 public interface CardRepository extends JpaRepository<CardModel, UUID> {
-    Optional<CardModel> findByCardCode(String cardCode);
     Optional<CardModel> findByIdAndEstablishmentId(
             UUID id,
             UUID establishmentId

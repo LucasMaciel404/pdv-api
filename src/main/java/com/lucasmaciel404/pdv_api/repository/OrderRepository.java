@@ -8,9 +8,13 @@ import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 public interface OrderRepository extends JpaRepository<OrderModel, UUID> {
+    /** Pedido só é encontrado dentro do estabelecimento informado. */
+    Optional<OrderModel> findByIdAndEstablishment_Id(UUID id, UUID establishmentId);
+
     OrderModel findByTable_IdAndStatus(UUID id, OrderStatusEnum status);
     boolean existsByTable_Id(UUID tableId);
 

@@ -93,11 +93,16 @@ public class EstablishmentController {
     @GetMapping("/user/{userId}")
     public ResponseEntity<FindEstablishmentsByUserResponse> findByUser(
             @PathVariable UUID userId,
+            Authentication authentication,
             @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false)
             String establishmentId
     ) {
         UserEstablishment userEstablishment =
-                establishmentService.getEstablishWithUserId(userId, establishmentId);
+                establishmentService.getEstablishWithUserId(
+                        userId,
+                        authentication.getName(),
+                        establishmentId
+                );
 
         return ResponseEntity.ok(
                 establishmentMapper.toFindByUserResponse(userEstablishment)

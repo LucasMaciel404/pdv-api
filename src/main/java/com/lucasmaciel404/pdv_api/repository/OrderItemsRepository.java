@@ -11,6 +11,12 @@ public interface OrderItemsRepository extends JpaRepository<OrderItemsModel, UUI
 
     List<OrderItemsModel> findAllByOrder_Id(UUID id);
 
+    /** Item só é encontrado se o pedido dele pertence ao estabelecimento informado. */
+    Optional<OrderItemsModel> findByIdAndOrder_Establishment_Id(
+            UUID id,
+            UUID establishmentId
+    );
+
     Optional<OrderItemsModel> findByOrderIdAndProductId(
             UUID orderId,
             UUID productId

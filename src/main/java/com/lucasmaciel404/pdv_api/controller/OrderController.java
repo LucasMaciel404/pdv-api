@@ -5,14 +5,21 @@ import com.lucasmaciel404.pdv_api.dto.response.CreateOrderRequest;
 import com.lucasmaciel404.pdv_api.dto.response.CreateOrderResponse;
 import com.lucasmaciel404.pdv_api.dto.response.GetOrderByCardIdResponse;
 import com.lucasmaciel404.pdv_api.model.OrderModel;
+import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
 import com.lucasmaciel404.pdv_api.service.OrderService;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.UUID;
 
+/**
+ * Rotas legadas de pedido. Todas operam dentro do estabelecimento resolvido
+ * pelo {@link EstablishmentContextResolver} (header
+ * {@value EstablishmentContextResolver#HEADER} ou vínculo único).
+ */
 @RestController
 @RequestMapping("/order")
 @RequiredArgsConstructor
@@ -22,10 +29,17 @@ public class OrderController {
 
     @GetMapping("/by-card/{cardCode}")
     public ResponseEntity<GetOrderByCardIdResponse> getOrderByCardCode(
-            @PathVariable String cardCode
+            @PathVariable String cardCode,
+            Authentication authentication,
+            @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false)
+            String establishmentId
     ) {
         GetOrderByCardIdResponse response =
-                orderService.getOrderByCardId(cardCode);
+                orderService.getOrderByCardId(
+                        cardCode,
+                        authentication.getName(),
+                        establishmentId
+                );
 
         return ResponseEntity.ok(response);
     }
@@ -33,12 +47,17 @@ public class OrderController {
     @PostMapping("/by-card/{cardCode}")
     public ResponseEntity<CreateOrderResponse> createOrder(
             @PathVariable String cardCode,
-            @RequestBody CreateOrderRequest request
+            @RequestBody CreateOrderRequest request,
+            Authentication authentication,
+            @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false)
+            String establishmentId
     ) {
         CreateOrderResponse response =
                 orderService.createOrderByCardId(
                         cardCode,
-                        request.table()
+                        request.table(),
+                        authentication.getName(),
+                        establishmentId
                 );
 
         return ResponseEntity.status(201).body(response);
@@ -46,30 +65,45 @@ public class OrderController {
 
     @PostMapping("/items")
     public ResponseEntity<OrderModel> addItems(
-            @RequestBody AddItemsRequest request
+            @RequestBody AddItemsRequest request,
+            Authentication authentication,
+            @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false)
+            String establishmentId
     ) {
         OrderModel response = orderService.addItemsToOrder(
                 request.cardCode(),
                 request.tableId(),
-                request.items()
+                request.items(),
+                authentication.getName(),
+                establishmentId
         );
 
         return ResponseEntity.ok(response);
     }
 
+    /**
+     * Compatibilidade temporária: não é confirmação de pagamento. Veja
+     * {@link OrderService#closeByOrderId}.
+     */
     @PostMapping("/close/{orderId}")
     public ResponseEntity<Void> closeOrder(
-            @PathVariable UUID orderId
+            @PathVariable UUID orderId,
+            Authentication authentication,
+            @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false)
+            String establishmentId
     ) {
-        orderService.closeByOrderId(orderId);
+        orderService.closeByOrderId(orderId, authentication.getName(), establishmentId);
         return ResponseEntity.noContent().build();
     }
 
     @DeleteMapping("/items/{itemId}")
     public ResponseEntity<Void> deleteItems(
-            @PathVariable UUID itemId
+            @PathVariable UUID itemId,
+            Authentication authentication,
+            @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false)
+            String establishmentId
     ) {
-        orderService.deleteItemById(itemId);
+        orderService.deleteItemById(itemId, authentication.getName(), establishmentId);
 
         return ResponseEntity.noContent().build();
     }

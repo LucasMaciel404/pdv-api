@@ -182,7 +182,7 @@ public class EstablishmentService {
     /**
      * Mantém o contrato legado de GET /establishments/user/{userId}, que
      * devolve um único vínculo, sem escolher um estabelecimento por conta
-     * própria:
+     * própria. Só o próprio usuário pode consultar os seus vínculos.
      * <ul>
      *   <li>com o header de contexto: devolve o vínculo com esse estabelecimento;</li>
      *   <li>sem o header e com um único vínculo: devolve esse vínculo;</li>
@@ -191,8 +191,18 @@ public class EstablishmentService {
      */
     public UserEstablishment getEstablishWithUserId(
             UUID userId,
+            String requesterEmail,
             String establishmentHeader
     ) {
+        UserModel requester = accessService.requireAuthenticatedUser(requesterEmail);
+
+        if (!requester.getId().equals(userId)) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Você só pode consultar o próprio vínculo"
+            );
+        }
+
         List<UserEstablishment> links =
                 userEstablishmentRepository.findAllByUser_Id(userId);
 

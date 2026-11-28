@@ -3,24 +3,30 @@ package com.lucasmaciel404.pdv_api.service;
 import com.lucasmaciel404.pdv_api.dto.PedidoDTO;
 import com.lucasmaciel404.pdv_api.dto.enums.model.OrderStatusEnum;
 import com.lucasmaciel404.pdv_api.dto.enums.model.TableStatusEnum;
+import com.lucasmaciel404.pdv_api.dto.enums.model.UserRoleEnum;
 import com.lucasmaciel404.pdv_api.dto.mapper.OrderItemMapper;
 import com.lucasmaciel404.pdv_api.dto.mapper.OrderMapper;
 import com.lucasmaciel404.pdv_api.dto.response.CreateOrderResponse;
 import com.lucasmaciel404.pdv_api.dto.response.GetOrderByCardIdResponse;
 import com.lucasmaciel404.pdv_api.dto.response.OrderItemResponse;
+import com.lucasmaciel404.pdv_api.exception.ApiException;
 import com.lucasmaciel404.pdv_api.model.CardModel;
 import com.lucasmaciel404.pdv_api.model.OrderItemsModel;
 import com.lucasmaciel404.pdv_api.model.OrderModel;
 import com.lucasmaciel404.pdv_api.model.ProductModel;
 import com.lucasmaciel404.pdv_api.model.TableModel;
+import com.lucasmaciel404.pdv_api.model.UserEstablishment;
 import com.lucasmaciel404.pdv_api.repository.CardRepository;
 import com.lucasmaciel404.pdv_api.repository.OrderItemsRepository;
 import com.lucasmaciel404.pdv_api.repository.OrderRepository;
 import com.lucasmaciel404.pdv_api.repository.ProductRepository;
 import com.lucasmaciel404.pdv_api.repository.TableRepository;
+import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 import jakarta.transaction.Transactional;
 
 import java.time.LocalDateTime;
@@ -41,14 +47,115 @@ public class OrderService {
     private final CardRepository cardRepository;
     private final OrderItemsRepository orderItemsRepository;
     private final ProductRepository productRepository;
+    private final EstablishmentContextResolver contextResolver;
 
-    public GetOrderByCardIdResponse getOrderByCardId(String cardId) {
-        CardModel card = cardRepository.findByCardCode(cardId)
+    public static final String CODE_CARD_INACTIVE = "CARD_INACTIVE";
+    public static final String CODE_TABLE_INACTIVE = "TABLE_INACTIVE";
+    public static final String CODE_PRODUCT_INACTIVE = "PRODUCT_INACTIVE";
+
+    // ---------------------------------------------------------------------
+    // Acesso e recursos escopados ao estabelecimento selecionado
+    // ---------------------------------------------------------------------
+
+    /**
+     * Resolve o estabelecimento da requisição e exige um vínculo OWNER ou
+     * WAITER com ele. Todas as consultas seguintes usam o id devolvido.
+     */
+    private UUID requireOrderAccess(String email, String establishmentHeader) {
+        UserEstablishment link = contextResolver.resolve(email, establishmentHeader);
+
+        if (link.getRole() != UserRoleEnum.OWNER
+                && link.getRole() != UserRoleEnum.WAITER) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Você não tem permissão para operar pedidos"
+            );
+        }
+
+        return link.getEstablishment().getId();
+    }
+
+    private CardModel requireActiveCard(
+            String cardCode,
+            UUID establishmentId,
+            String notFoundMessage
+    ) {
+        CardModel card = cardRepository
+                .findByCardCodeAndEstablishmentId(cardCode, establishmentId)
+                .orElseThrow(() -> new EntityNotFoundException(notFoundMessage));
+
+        if (!Boolean.TRUE.equals(card.getActive())) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    CODE_CARD_INACTIVE,
+                    "Cartão inativo"
+            );
+        }
+
+        return card;
+    }
+
+    private TableModel requireActiveTable(
+            UUID tableId,
+            UUID establishmentId,
+            String notFoundMessage
+    ) {
+        TableModel table = tableRepository
+                .findByIdAndEstablishmentId(tableId, establishmentId)
+                .orElseThrow(() -> new EntityNotFoundException(notFoundMessage));
+
+        if (!Boolean.TRUE.equals(table.getActive())) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    CODE_TABLE_INACTIVE,
+                    "Mesa inativa"
+            );
+        }
+
+        return table;
+    }
+
+    private ProductModel requireActiveProduct(UUID productId, UUID establishmentId) {
+        ProductModel product = productRepository
+                .findByIdAndEstablishmentId(productId, establishmentId)
+                .orElseThrow(() -> new EntityNotFoundException(
+                        "Product not found with id " + productId
+                ));
+
+        if (!Boolean.TRUE.equals(product.getActive())) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    CODE_PRODUCT_INACTIVE,
+                    "Produto inativo: " + productId
+            );
+        }
+
+        return product;
+    }
+
+    // ---------------------------------------------------------------------
+    // Operações
+    // ---------------------------------------------------------------------
+
+    /**
+     * Consulta a comanda aberta de um cartão. A leitura não exige cartão
+     * ativo, para que uma comanda aberta continue podendo ser resolvida.
+     */
+    public GetOrderByCardIdResponse getOrderByCardId(
+            String cardId,
+            String email,
+            String establishmentHeader
+    ) {
+        UUID establishmentId = requireOrderAccess(email, establishmentHeader);
+
+        CardModel card = cardRepository
+                .findByCardCodeAndEstablishmentId(cardId, establishmentId)
                 .orElseThrow(() ->
                         new EntityNotFoundException("Card not found")
                 );
 
         TableModel table = tableRepository.findByCard_Id(card.getId())
+                .filter(t -> t.getEstablishment().getId().equals(establishmentId))
                 .orElseThrow(() ->
                         new EntityNotFoundException(
                                 "Card not linked to any table."
@@ -103,15 +210,15 @@ public class OrderService {
 
     public CreateOrderResponse createOrderByCardId(
             String cardId,
-            UUID tableId
+            UUID tableId,
+            String email,
+            String establishmentHeader
     ) {
-        TableModel table = tableRepository.findById(tableId)
-                .orElseThrow(() ->
-                        new EntityNotFoundException("Table not found"));
+        UUID establishmentId = requireOrderAccess(email, establishmentHeader);
 
-        CardModel card = cardRepository.findByCardCode(cardId)
-                .orElseThrow(() ->
-                        new EntityNotFoundException("Card not found"));
+        TableModel table = requireActiveTable(tableId, establishmentId, "Table not found");
+
+        CardModel card = requireActiveCard(cardId, establishmentId, "Card not found");
 
         table.setCard(card);
         table.setStatus(TableStatusEnum.OPEN);
@@ -132,8 +239,12 @@ public class OrderService {
     public OrderModel addItemsToOrder(
             String cardCode,
             UUID tableId,
-            List<PedidoDTO> pedidos
+            List<PedidoDTO> pedidos,
+            String email,
+            String establishmentHeader
     ) {
+        UUID establishmentId = requireOrderAccess(email, establishmentHeader);
+
         if (cardCode == null || cardCode.isBlank()) {
             throw new IllegalArgumentException("Card code is required.");
         }
@@ -146,13 +257,9 @@ public class OrderService {
             throw new IllegalArgumentException("Order must contain at least one item.");
         }
 
-        CardModel card = cardRepository.findByCardCode(cardCode)
-                .orElseThrow(() ->
-                        new EntityNotFoundException("Card not found."));
+        CardModel card = requireActiveCard(cardCode, establishmentId, "Card not found.");
 
-        TableModel table = tableRepository.findById(tableId)
-                .orElseThrow(() ->
-                        new EntityNotFoundException("Table not found."));
+        TableModel table = requireActiveTable(tableId, establishmentId, "Table not found.");
 
         // Verifica se o cartão já está vinculado a outra mesa
         Optional<TableModel> linkedTable =
@@ -217,14 +324,8 @@ public class OrderService {
                         );
                     }
 
-                    ProductModel product = productRepository
-                            .findById(pedido.productId())
-                            .orElseThrow(() ->
-                                    new EntityNotFoundException(
-                                            "Product not found with id "
-                                                    + pedido.productId()
-                                    )
-                            );
+                    ProductModel product =
+                            requireActiveProduct(pedido.productId(), establishmentId);
 
                     Optional<OrderItemsModel> existingItem =
                             orderItemsRepository.findByOrderIdAndProductId(
@@ -260,9 +361,25 @@ public class OrderService {
     }
 
 
+    /**
+     * Rota legada de fechamento, mantida por compatibilidade com o Mobile.
+     *
+     * <p><b>Limitação conhecida:</b> este fechamento NÃO confirma pagamento.
+     * Ele só calcula e grava os totais, marca o pedido como CLOSED e libera
+     * mesa e cartão. A separação entre pedido, pagamento e confirmação
+     * financeira fica para a etapa de pagamentos (comportamento definitivo
+     * desta rota pendente de decisão, P6).</p>
+     *
+     * <p>Aqui só é garantido que o pedido pertence ao estabelecimento
+     * autorizado: um pedido de outro estabelecimento responde como não
+     * encontrado.</p>
+     */
     @Transactional
-    public void closeByOrderId(UUID orderId) {
-        OrderModel order = orderRepository.findById(orderId)
+    public void closeByOrderId(UUID orderId, String email, String establishmentHeader) {
+        UUID establishmentId = requireOrderAccess(email, establishmentHeader);
+
+        OrderModel order = orderRepository
+                .findByIdAndEstablishment_Id(orderId, establishmentId)
                 .orElseThrow(() ->
                         new EntityNotFoundException("Order not found: " + orderId));
 
@@ -324,8 +441,11 @@ public class OrderService {
 
 
     @Transactional
-    public void deleteItemById(UUID itemId) {
-        OrderItemsModel item = orderItemsRepository.findById(itemId)
+    public void deleteItemById(UUID itemId, String email, String establishmentHeader) {
+        UUID establishmentId = requireOrderAccess(email, establishmentHeader);
+
+        OrderItemsModel item = orderItemsRepository
+                .findByIdAndOrder_Establishment_Id(itemId, establishmentId)
                 .orElseThrow(() ->
                         new EntityNotFoundException("Order item not found"));
 
