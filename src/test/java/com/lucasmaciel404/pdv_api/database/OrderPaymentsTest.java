@@ -423,6 +423,47 @@ class OrderPaymentsTest {
     }
 
     @Test
+    void concurrentTapReservationsCannotReserveTheSameBalanceAndWaiterCannotReconcile() throws Exception {
+        Shop s = shop();
+        OrderModel order = s.open();
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            List<Future<Boolean>> results = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                results.add(pool.submit(() -> {
+                    start.await();
+                    try {
+                        payments.reportTap(order.getId(), tap("27.50", null), s.owner, null);
+                        return true;
+                    } catch (ApiException e) {
+                        return false;
+                    }
+                }));
+            }
+            start.countDown();
+            int reserved = 0;
+            for (Future<Boolean> result : results) {
+                reserved += result.get() ? 1 : 0;
+            }
+            assertThat(reserved).isEqualTo(1);
+        } finally {
+            pool.shutdownNow();
+        }
+
+        var summary = payments.summary(order.getId(), s.owner, null);
+        assertMoney(summary.pendingAmount(), "27.50");
+        assertMoney(summary.paidAmount(), "0.00");
+        UUID tapId = paymentOf(order, PaymentMethodEnum.INFINITEPAY_TAP);
+
+        // WAITER não recusa nem confirma Tap, mesmo chamando o serviço diretamente.
+        assertThatThrownBy(() -> payments.reject(order.getId(), tapId, "x", s.waiter, null))
+                .isInstanceOf(ResponseStatusException.class);
+        assertThat(paymentRepository.findById(tapId).orElseThrow().getStatus())
+                .isEqualTo(PaymentStatusEnum.DEVICE_REPORTED);
+    }
+
+    @Test
     void databaseRejectsPaymentsOfAnotherEstablishmentAndInconsistentCash() {
         Shop a = shop();
         Shop b = shop();
