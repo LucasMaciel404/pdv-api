@@ -82,7 +82,7 @@ public class OrderController {
     }
 
     /**
-     * Compatibilidade temporária: não é confirmação de pagamento. Veja
+     * Só fecha com saldo zero (pagamentos confirmados = total). Veja
      * {@link OrderService#closeByOrderId}.
      */
     @PostMapping("/close/{orderId}")

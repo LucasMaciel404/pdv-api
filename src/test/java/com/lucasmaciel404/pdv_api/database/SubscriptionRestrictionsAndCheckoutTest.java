@@ -97,6 +97,7 @@ class SubscriptionRestrictionsAndCheckoutTest {
     @MockitoBean private StripeCheckoutGateway checkoutGateway;
 
     @Autowired private OrderService orderService;
+    @Autowired private com.lucasmaciel404.pdv_api.service.payment.OrderPaymentService paymentService;
     @Autowired private ProductService productService;
     @Autowired private TableService tableService;
     @Autowired private CardService cardService;
@@ -171,7 +172,9 @@ class SubscriptionRestrictionsAndCheckoutTest {
         assertThat(tableService.findByEstablishmentId(s.establishment.getId(), s.waiterEmail)).hasSize(2);
         assertThat(dashboardService.getDashboard(s.establishment.getId(), "7d", s.ownerEmail)).isNotNull();
 
-        // Fechamento das comandas já abertas, por WAITER e por OWNER.
+        // Pagamento (dinheiro) e fechamento das comandas já abertas, por WAITER e por OWNER.
+        paymentService.registerCash(open.getId(), new com.lucasmaciel404.pdv_api.dto.request.CashPaymentRequest(null, new java.math.BigDecimal("1000.00"), null), s.waiterEmail, null);
+        paymentService.registerCash(second.getId(), new com.lucasmaciel404.pdv_api.dto.request.CashPaymentRequest(null, new java.math.BigDecimal("1000.00"), null), s.ownerEmail, null);
         orderService.closeByOrderId(open.getId(), s.waiterEmail, null);
         orderService.closeByOrderId(second.getId(), s.ownerEmail, null);
     }

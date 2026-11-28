@@ -136,6 +136,15 @@ Rollback: restaurar `pdv-backup.dump` ou remover a linha de baseline de
   `STRIPE_LEGACY_SYNC_ON_STARTUP=true`. Falha na consulta não altera o estado.
 - Planos permitidos: `STRIPE_PLANS=MONTHLY:price_...,YEARLY:price_...`.
 
+## V5: pagamentos de comanda
+
+- `V5__order_payments.sql`: tabela `order_payments` (modalidade separada do
+  provedor, FK composta comanda + estabelecimento, CHECKs de troco e de status,
+  `client_request_id` único por estabelecimento) e, em `orders`, dispensa da
+  taxa e congelamento do percentual no primeiro pagamento.
+- Não aplicada no banco local nem em produção; validada só em PostgreSQL 16.15
+  descartável (Testcontainers).
+
 ## Produção
 
 1. Obter o dump de produção (abaixo).

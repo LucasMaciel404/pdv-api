@@ -1,0 +1,376 @@
+package com.lucasmaciel404.pdv_api.service.payment;
+
+import com.lucasmaciel404.pdv_api.dto.enums.model.OrderStatusEnum;
+import com.lucasmaciel404.pdv_api.dto.enums.model.PaymentMethodEnum;
+import com.lucasmaciel404.pdv_api.dto.enums.model.PaymentProviderEnum;
+import com.lucasmaciel404.pdv_api.dto.enums.model.PaymentStatusEnum;
+import com.lucasmaciel404.pdv_api.dto.enums.model.UserRoleEnum;
+import com.lucasmaciel404.pdv_api.dto.request.CashPaymentRequest;
+import com.lucasmaciel404.pdv_api.dto.request.TapPaymentRequest;
+import com.lucasmaciel404.pdv_api.dto.response.OrderFinancialSummaryResponse;
+import com.lucasmaciel404.pdv_api.dto.response.OrderPaymentResponse;
+import com.lucasmaciel404.pdv_api.exception.ApiException;
+import com.lucasmaciel404.pdv_api.model.OrderModel;
+import com.lucasmaciel404.pdv_api.model.OrderPaymentModel;
+import com.lucasmaciel404.pdv_api.model.UserEstablishment;
+import com.lucasmaciel404.pdv_api.repository.OrderItemsRepository;
+import com.lucasmaciel404.pdv_api.repository.OrderPaymentRepository;
+import com.lucasmaciel404.pdv_api.repository.OrderRepository;
+import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
+import jakarta.persistence.EntityNotFoundException;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.UUID;
+
+/**
+ * Pagamentos de comanda. O Backend calcula total, saldo e troco; nada do
+ * cliente é aceito como valor devido ou como confirmação.
+ *
+ * <ul>
+ *   <li>Dinheiro: WAITER ou OWNER registra; nasce CONFIRMED. Valor recebido
+ *       acima da parte paga gera troco.</li>
+ *   <li>InfiniteTap: somente OWNER. Nasce DEVICE_REPORTED, reserva o valor e
+ *       mantém a comanda (e a mesa) ocupada até a conciliação manual do OWNER
+ *       (confirmar ou recusar). Não pode passar do saldo disponível.</li>
+ *   <li>Pagamentos parciais e modalidades misturadas são permitidos.</li>
+ *   <li>Invariante: pago + pendente ≤ total. A comanda é travada (lock de
+ *       escrita) em toda operação que mexe no saldo.</li>
+ *   <li>Assinatura RESTRICTED não bloqueia pagamentos nem fechamento.</li>
+ * </ul>
+ */
+@Service
+@RequiredArgsConstructor
+public class OrderPaymentService {
+
+    public static final String CODE_ORDER_NOT_OPEN = "ORDER_NOT_OPEN";
+    public static final String CODE_NOTHING_TO_PAY = "NOTHING_TO_PAY";
+    public static final String CODE_PAYMENT_EXCEEDS_BALANCE = "PAYMENT_EXCEEDS_BALANCE";
+    public static final String CODE_CASH_RECEIVED_INSUFFICIENT = "CASH_RECEIVED_INSUFFICIENT";
+    public static final String CODE_PAYMENT_NOT_PENDING = "PAYMENT_NOT_PENDING";
+    public static final String CODE_BALANCE_DUE = "BALANCE_DUE";
+    public static final String CODE_PAYMENTS_EXCEED_TOTAL = "PAYMENTS_EXCEED_TOTAL";
+    public static final String CODE_IDEMPOTENCY_KEY_REUSED = "IDEMPOTENCY_KEY_REUSED";
+
+    private final OrderRepository orderRepository;
+    private final OrderItemsRepository orderItemsRepository;
+    private final OrderPaymentRepository paymentRepository;
+    private final EstablishmentContextResolver contextResolver;
+    private final Clock clock;
+
+    /** Resultado de um registro: {@code created=false} quando foi repetição. */
+    public record Registration(OrderFinancialSummaryResponse summary, boolean created) {
+    }
+
+    /** Valores e saldo de uma comanda, já calculados. */
+    public record Balance(OrderTotals totals, BigDecimal paid, BigDecimal pending) {
+        public BigDecimal balanceDue() {
+            return OrderTotals.money(totals.total().subtract(paid));
+        }
+
+        public BigDecimal availableToPay() {
+            return OrderTotals.money(totals.total().subtract(paid).subtract(pending));
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Consultas
+    // ---------------------------------------------------------------------
+
+    @Transactional(readOnly = true)
+    public OrderFinancialSummaryResponse summary(UUID orderId, String email, String establishmentHeader) {
+        UserEstablishment link = requireOrderRole(email, establishmentHeader);
+        OrderModel order = orderRepository.findByIdAndEstablishment_Id(orderId, link.getEstablishment().getId())
+                .orElseThrow(() -> orderNotFound(orderId));
+        return toSummary(order);
+    }
+
+    // ---------------------------------------------------------------------
+    // Registro
+    // ---------------------------------------------------------------------
+
+    @Transactional
+    public Registration registerCash(UUID orderId, CashPaymentRequest request, String email, String header) {
+        UserEstablishment link = requireOrderRole(email, header);
+        OrderModel order = lockOpenOrder(orderId, link);
+
+        Registration replay = replay(order, link, request.clientRequestId(), PaymentMethodEnum.CASH);
+        if (replay != null) {
+            return replay;
+        }
+
+        BigDecimal available = balance(order).availableToPay();
+        BigDecimal amount = request.amount() != null ? OrderTotals.money(request.amount()) : available;
+        requirePayable(amount, available);
+
+        BigDecimal received = OrderTotals.money(request.receivedAmount());
+        if (received.compareTo(amount) < 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, CODE_CASH_RECEIVED_INSUFFICIENT,
+                    "O valor recebido (" + brl(received) + ") é menor que o valor a pagar (" + brl(amount) + ").");
+        }
+
+        Instant now = Instant.now(clock);
+        OrderPaymentModel payment = newPayment(order, link, PaymentMethodEnum.CASH, PaymentProviderEnum.MANUAL,
+                amount, request.clientRequestId(), now);
+        payment.setStatus(PaymentStatusEnum.CONFIRMED);
+        payment.setReceivedAmount(received);
+        payment.setChangeAmount(OrderTotals.money(received.subtract(amount)));
+        payment.setConfirmedBy(link.getUser());
+        payment.setConfirmedAt(now);
+        paymentRepository.save(payment);
+
+        return new Registration(toSummary(order), true);
+    }
+
+    @Transactional
+    public Registration reportTap(UUID orderId, TapPaymentRequest request, String email, String header) {
+        UserEstablishment link = requireOwner(email, header);
+        OrderModel order = lockOpenOrder(orderId, link);
+
+        Registration replay = replay(order, link, request.clientRequestId(), PaymentMethodEnum.INFINITEPAY_TAP);
+        if (replay != null) {
+            return replay;
+        }
+
+        BigDecimal amount = OrderTotals.money(request.amount());
+        requirePayable(amount, balance(order).availableToPay());
+
+        OrderPaymentModel payment = newPayment(order, link, PaymentMethodEnum.INFINITEPAY_TAP,
+                PaymentProviderEnum.INFINITEPAY, amount, request.clientRequestId(), Instant.now(clock));
+        // Dados do dispositivo: apenas informativos, nunca confirmação.
+        payment.setStatus(PaymentStatusEnum.DEVICE_REPORTED);
+        payment.setTransactionNsu(blankToNull(request.transactionNsu()));
+        payment.setAuthorizationCode(blankToNull(request.authorizationCode()));
+        paymentRepository.save(payment);
+
+        return new Registration(toSummary(order), true);
+    }
+
+    // ---------------------------------------------------------------------
+    // Conciliação (somente OWNER)
+    // ---------------------------------------------------------------------
+
+    @Transactional
+    public OrderFinancialSummaryResponse confirm(UUID orderId, UUID paymentId, String email, String header) {
+        UserEstablishment link = requireOwner(email, header);
+        OrderModel order = lockOpenOrder(orderId, link);
+        OrderPaymentModel payment = requirePending(order, paymentId);
+
+        payment.setStatus(PaymentStatusEnum.CONFIRMED);
+        payment.setConfirmedBy(link.getUser());
+        payment.setConfirmedAt(Instant.now(clock));
+        paymentRepository.save(payment);
+
+        return toSummary(order);
+    }
+
+    @Transactional
+    public OrderFinancialSummaryResponse reject(UUID orderId, UUID paymentId, String reason,
+                                                String email, String header) {
+        UserEstablishment link = requireOwner(email, header);
+        OrderModel order = lockOpenOrder(orderId, link);
+        OrderPaymentModel payment = requirePending(order, paymentId);
+
+        payment.setStatus(PaymentStatusEnum.REJECTED);
+        payment.setRejectedBy(link.getUser());
+        payment.setRejectedAt(Instant.now(clock));
+        payment.setRejectionReason(blankToNull(reason));
+        paymentRepository.save(payment);
+
+        return toSummary(order);
+    }
+
+    // ---------------------------------------------------------------------
+    // Taxa de serviço (somente OWNER)
+    // ---------------------------------------------------------------------
+
+    @Transactional
+    public OrderFinancialSummaryResponse setServiceFeeWaiver(UUID orderId, boolean waived,
+                                                             String email, String header) {
+        UserEstablishment link = requireOwner(email, header);
+        OrderModel order = lockOpenOrder(orderId, link);
+
+        order.setServiceFeeWaived(waived);
+        order.setServiceFeeWaivedBy(waived ? link.getUser() : null);
+        order.setServiceFeeWaivedAt(waived ? Instant.now(clock) : null);
+
+        requireTotalCoversPayments(order);
+        orderRepository.save(order);
+        return toSummary(order);
+    }
+
+    // ---------------------------------------------------------------------
+    // Usado pelo fechamento e pela remoção de itens (comanda já travada)
+    // ---------------------------------------------------------------------
+
+    public Balance balance(OrderModel order) {
+        return new Balance(
+                OrderTotals.of(order, orderItemsRepository.findAllByOrder_Id(order.getId())),
+                OrderTotals.money(paymentRepository.sumAmount(order.getId(), PaymentStatusEnum.CONFIRMED)),
+                OrderTotals.money(paymentRepository.sumAmount(order.getId(), PaymentStatusEnum.DEVICE_REPORTED))
+        );
+    }
+
+    /** Fechamento: exige saldo zero (pagamentos confirmados = total). */
+    public OrderTotals requireSettled(OrderModel order) {
+        Balance balance = balance(order);
+        if (balance.pending().signum() > 0 || balance.balanceDue().signum() != 0) {
+            throw new ApiException(HttpStatus.CONFLICT, CODE_BALANCE_DUE,
+                    "A comanda ainda tem saldo a pagar (" + brl(balance.balanceDue()) + ")"
+                            + (balance.pending().signum() > 0
+                            ? ", com " + brl(balance.pending()) + " aguardando conciliação." : "."));
+        }
+        return balance.totals();
+    }
+
+    /** Após reduzir o total (remoção de item, dispensa da taxa): pago + pendente ≤ total. */
+    public void requireTotalCoversPayments(OrderModel order) {
+        Balance balance = balance(order);
+        if (balance.availableToPay().signum() < 0) {
+            throw new ApiException(HttpStatus.CONFLICT, CODE_PAYMENTS_EXCEED_TOTAL,
+                    "A alteração deixaria o total (" + brl(balance.totals().total())
+                            + ") abaixo do já pago ou aguardando conciliação ("
+                            + brl(balance.paid().add(balance.pending())) + ").");
+        }
+    }
+
+    public OrderFinancialSummaryResponse toSummary(OrderModel order) {
+        Balance balance = balance(order);
+        boolean open = order.getStatus() == OrderStatusEnum.OPEN;
+        return new OrderFinancialSummaryResponse(
+                order.getId(),
+                order.getStatus(),
+                balance.totals().subtotal(),
+                balance.totals().serviceFeePercentage(),
+                balance.totals().serviceFeeWaived(),
+                balance.totals().serviceFeeAmount(),
+                balance.totals().total(),
+                balance.paid(),
+                balance.pending(),
+                balance.balanceDue(),
+                open ? balance.availableToPay() : OrderTotals.money(BigDecimal.ZERO),
+                open && balance.pending().signum() == 0 && balance.balanceDue().signum() == 0,
+                paymentRepository.findAllByOrder_IdOrderByCreatedAtAsc(order.getId()).stream()
+                        .map(OrderPaymentService::toResponse)
+                        .toList()
+        );
+    }
+
+    // ---------------------------------------------------------------------
+    // Auxiliares
+    // ---------------------------------------------------------------------
+
+    private UserEstablishment requireOrderRole(String email, String header) {
+        UserEstablishment link = contextResolver.resolve(email, header);
+        if (link.getRole() != UserRoleEnum.OWNER && link.getRole() != UserRoleEnum.WAITER) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Você não tem permissão para operar pedidos");
+        }
+        return link;
+    }
+
+    private UserEstablishment requireOwner(String email, String header) {
+        UserEstablishment link = contextResolver.resolve(email, header);
+        if (link.getRole() != UserRoleEnum.OWNER) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Somente o proprietário pode executar esta operação");
+        }
+        return link;
+    }
+
+    private OrderModel lockOpenOrder(UUID orderId, UserEstablishment link) {
+        OrderModel order = orderRepository.lockByIdAndEstablishmentId(orderId, link.getEstablishment().getId())
+                .orElseThrow(() -> orderNotFound(orderId));
+        if (order.getStatus() != OrderStatusEnum.OPEN) {
+            throw new ApiException(HttpStatus.CONFLICT, CODE_ORDER_NOT_OPEN, "A comanda não está aberta.");
+        }
+        return order;
+    }
+
+    /** Repetição do mesmo clientRequestId: devolve o estado atual sem registrar de novo. */
+    private Registration replay(OrderModel order, UserEstablishment link, UUID clientRequestId,
+                                PaymentMethodEnum method) {
+        if (clientRequestId == null) {
+            return null;
+        }
+        return paymentRepository
+                .findByEstablishment_IdAndClientRequestId(link.getEstablishment().getId(), clientRequestId)
+                .map(existing -> {
+                    if (!existing.getOrder().getId().equals(order.getId()) || existing.getMethod() != method) {
+                        throw new ApiException(HttpStatus.CONFLICT, CODE_IDEMPOTENCY_KEY_REUSED,
+                                "Este identificador de requisição já foi usado em outro pagamento.");
+                    }
+                    return new Registration(toSummary(order), false);
+                })
+                .orElse(null);
+    }
+
+    private static void requirePayable(BigDecimal amount, BigDecimal available) {
+        if (available.signum() <= 0) {
+            throw new ApiException(HttpStatus.CONFLICT, CODE_NOTHING_TO_PAY,
+                    "Não há saldo disponível para pagamento nesta comanda.");
+        }
+        if (amount.signum() <= 0 || amount.compareTo(available) > 0) {
+            throw new ApiException(HttpStatus.CONFLICT, CODE_PAYMENT_EXCEEDS_BALANCE,
+                    "O valor (" + brl(amount) + ") é maior que o saldo disponível (" + brl(available) + ").");
+        }
+    }
+
+    private OrderPaymentModel requirePending(OrderModel order, UUID paymentId) {
+        OrderPaymentModel payment = paymentRepository.findByIdAndOrder_Id(paymentId, order.getId())
+                .orElseThrow(() -> new EntityNotFoundException("Pagamento não encontrado: " + paymentId));
+        if (payment.getStatus() != PaymentStatusEnum.DEVICE_REPORTED) {
+            throw new ApiException(HttpStatus.CONFLICT, CODE_PAYMENT_NOT_PENDING,
+                    "O pagamento não está aguardando conciliação.");
+        }
+        return payment;
+    }
+
+    private static OrderPaymentModel newPayment(OrderModel order, UserEstablishment link, PaymentMethodEnum method,
+                                                PaymentProviderEnum provider, BigDecimal amount,
+                                                UUID clientRequestId, Instant now) {
+        OrderPaymentModel payment = new OrderPaymentModel();
+        payment.setOrder(order);
+        payment.setEstablishment(order.getEstablishment());
+        payment.setMethod(method);
+        payment.setProvider(provider);
+        payment.setAmount(amount);
+        payment.setClientRequestId(clientRequestId);
+        payment.setCreatedBy(link.getUser());
+        payment.setCreatedAt(now);
+
+        // A taxa fica congelada a partir do primeiro pagamento, para que uma
+        // mudança no padrão do estabelecimento não altere o total já cobrado.
+        if (!order.isServiceFeePercentageFrozen()) {
+            order.setServiceFeePercentage(OrderTotals.effectivePercentage(order));
+            order.setServiceFeePercentageFrozen(true);
+        }
+        return payment;
+    }
+
+    private static OrderPaymentResponse toResponse(OrderPaymentModel p) {
+        return new OrderPaymentResponse(
+                p.getId(), p.getMethod(), p.getProvider(), p.getStatus(), p.getAmount(),
+                p.getReceivedAmount(), p.getChangeAmount(), p.getTransactionNsu(), p.getAuthorizationCode(),
+                p.getCreatedBy() != null ? p.getCreatedBy().getName() : null,
+                p.getCreatedAt(), p.getConfirmedAt(), p.getRejectedAt(), p.getRejectionReason()
+        );
+    }
+
+    private static EntityNotFoundException orderNotFound(UUID orderId) {
+        return new EntityNotFoundException("Order not found: " + orderId);
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    static String brl(BigDecimal value) {
+        return "R$ " + OrderTotals.money(value).toPlainString().replace('.', ',');
+    }
+}

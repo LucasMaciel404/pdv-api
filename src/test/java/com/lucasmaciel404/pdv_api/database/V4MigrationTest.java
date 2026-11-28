@@ -51,7 +51,7 @@ class V4MigrationTest {
                 owner(U_MULTI, E_3)
         );
 
-        assertThat(flyway(null).migrate().migrationsExecuted).isEqualTo(1);
+        assertThat(flyway("4").migrate().migrationsExecuted).isEqualTo(1);
 
         // Exatamente um estabelecimento OWNER: associada a ele.
         // Sem estabelecimento: pendente, com o dono.

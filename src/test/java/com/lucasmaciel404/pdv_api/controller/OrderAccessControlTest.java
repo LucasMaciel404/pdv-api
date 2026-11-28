@@ -105,6 +105,8 @@ class OrderAccessControlTest {
     private ProductModel productAOff;
     private ProductModel productB;
     private OrderModel orderA;
+    private final com.lucasmaciel404.pdv_api.repository.OrderPaymentRepository paymentRepository =
+            mock(com.lucasmaciel404.pdv_api.repository.OrderPaymentRepository.class);
     private OrderModel orderB;
     private OrderItemsModel itemA;
     private OrderItemsModel itemB;
@@ -125,7 +127,10 @@ class OrderAccessControlTest {
 
         OrderService orderService = new OrderService(
                 orderRepository, tableRepository, cardRepository,
-                orderItemsRepository, productRepository, resolver, accessService);
+                orderItemsRepository, productRepository, resolver, accessService,
+                new com.lucasmaciel404.pdv_api.service.payment.OrderPaymentService(orderRepository, orderItemsRepository,
+                        paymentRepository, resolver,
+                        java.time.Clock.systemUTC()));
 
         EstablishmentService establishmentService = com.lucasmaciel404.pdv_api.support.TestAccess.establishmentService(
                 mock(EstablishmentRepository.class),
@@ -224,6 +229,11 @@ class OrderAccessControlTest {
 
     @Test
     void memberClosesOrderOfOwnEstablishment() throws Exception {
+        // T9: só fecha com saldo zero (pagamentos confirmados = total).
+        when(paymentRepository.sumAmount(orderA.getId(),
+                com.lucasmaciel404.pdv_api.dto.enums.model.PaymentStatusEnum.CONFIRMED))
+                .thenReturn(new java.math.BigDecimal("27.50"));
+
         perform(post("/order/close/" + orderA.getId()), ownerA)
                 .andExpect(status().isNoContent());
 

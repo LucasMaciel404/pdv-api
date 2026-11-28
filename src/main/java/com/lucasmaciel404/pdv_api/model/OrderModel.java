@@ -68,6 +68,25 @@ public class OrderModel {
     @Column(name = "total_amount", precision = 12, scale = 2)
     private BigDecimal totalAmount;
 
+    /** Percentual da taxa congelado no primeiro pagamento (ver V5). */
+    @JsonIgnore
+    @Column(name = "service_fee_percentage_frozen", nullable = false)
+    private boolean serviceFeePercentageFrozen = false;
+
+    /** Dispensa da taxa de serviço (somente OWNER). */
+    @Column(name = "service_fee_waived", nullable = false)
+    private boolean serviceFeeWaived = false;
+
+    // Não serializado: esta entidade ainda é devolvida pela rota legada de itens.
+    @JsonIgnore
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "service_fee_waived_by")
+    private UserModel serviceFeeWaivedBy;
+
+    @JsonIgnore
+    @Column(name = "service_fee_waived_at")
+    private java.time.Instant serviceFeeWaivedAt;
+
     @PrePersist
     private void prePersist() {
         if (status == null) {

@@ -74,6 +74,7 @@ class OrderTableCardIntegrityTest {
     }
 
     @Autowired private OrderService orderService;
+    @Autowired private com.lucasmaciel404.pdv_api.service.payment.OrderPaymentService paymentService;
     @Autowired private TableService tableService;
     @Autowired private CardService cardService;
     @Autowired private OrderRepository orderRepository;
@@ -133,6 +134,8 @@ class OrderTableCardIntegrityTest {
         Fixture f = fixture();
         OrderModel first = f.addItems("NFC-1", f.table1);
 
+        // Saldo zero antes de fechar (T9).
+        paymentService.registerCash(first.getId(), new com.lucasmaciel404.pdv_api.dto.request.CashPaymentRequest(null, new BigDecimal("1000.00"), null), f.ownerEmail, null);
         orderService.closeByOrderId(first.getId(), f.ownerEmail, null);
 
         assertThat(openOrderOf(f.table1)).isNull();

@@ -22,6 +22,8 @@ import com.lucasmaciel404.pdv_api.repository.ProductRepository;
 import com.lucasmaciel404.pdv_api.repository.TableRepository;
 import com.lucasmaciel404.pdv_api.security.AccessService;
 import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
+import com.lucasmaciel404.pdv_api.service.payment.OrderPaymentService;
+import com.lucasmaciel404.pdv_api.service.payment.OrderTotals;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -49,6 +51,7 @@ public class OrderService {
     private final ProductRepository productRepository;
     private final EstablishmentContextResolver contextResolver;
     private final AccessService accessService;
+    private final OrderPaymentService paymentService;
 
     public static final String CODE_CARD_INACTIVE = "CARD_INACTIVE";
     public static final String CODE_TABLE_INACTIVE = "TABLE_INACTIVE";
@@ -378,11 +381,10 @@ public class OrderService {
     /**
      * Rota legada de fechamento, mantida por compatibilidade com o Mobile.
      *
-     * <p><b>Limitação conhecida:</b> este fechamento NÃO confirma pagamento.
-     * Ele só calcula e grava os totais e marca o pedido como CLOSED. A
-     * separação entre pedido, pagamento e confirmação financeira fica para a
-     * etapa de pagamentos (comportamento definitivo desta rota pendente de
-     * decisão, P6).</p>
+     * <p>Só fecha com saldo zero: os pagamentos confirmados precisam somar o
+     * total calculado pelo servidor (409 BALANCE_DUE caso contrário). Um
+     * pagamento InfiniteTap ainda não conciliado mantém a comanda aberta.
+     * Subtotal, taxa e total ficam congelados no fechamento.</p>
      *
      * <p>Mesa e cartão ficam livres automaticamente: a ocupação é derivada
      * dos pedidos OPEN. O pedido é travado para que dois fechamentos
@@ -403,42 +405,14 @@ public class OrderService {
             throw new IllegalStateException("Order is not open: " + orderId);
         }
 
-        // Calcula o subtotal usando os preços registrados nos itens.
-        BigDecimal subtotal = orderItemsRepository
-                .findAllByOrder_Id(order.getId())
-                .stream()
-                .map(item -> item.getUnitPrice()
-                        .multiply(BigDecimal.valueOf(item.getQuantity())))
-                .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .setScale(2, RoundingMode.HALF_UP);
+        // Saldo zero, calculado pelo servidor a partir dos pagamentos.
+        OrderTotals totals = paymentService.requireSettled(order);
 
-        // Obtém a taxa configurada para o estabelecimento.
-        BigDecimal percentage = order.getEstablishment()
-                .getDefaultServiceFeePercentage();
-
-        if (percentage == null) {
-            percentage = BigDecimal.ZERO;
-        }
-
-        if (percentage.compareTo(BigDecimal.ZERO) < 0
-                || percentage.compareTo(new BigDecimal("100")) > 0) {
-            throw new IllegalStateException(
-                    "Service fee percentage must be between 0 and 100.");
-        }
-
-        // Calcula a taxa e o total final.
-        BigDecimal serviceFee = subtotal
-                .multiply(percentage)
-                .divide(new BigDecimal("100"), 2, RoundingMode.HALF_UP);
-
-        BigDecimal total = subtotal.add(serviceFee)
-                .setScale(2, RoundingMode.HALF_UP);
-
-        // Salva os valores financeiros do pedido.
-        order.setSubtotalAmount(subtotal);
-        order.setServiceFeePercentage(percentage);
-        order.setServiceFeeAmount(serviceFee);
-        order.setTotalAmount(total);
+        order.setSubtotalAmount(totals.subtotal());
+        order.setServiceFeePercentage(totals.serviceFeePercentage());
+        order.setServiceFeePercentageFrozen(true);
+        order.setServiceFeeAmount(totals.serviceFeeAmount());
+        order.setTotalAmount(totals.total());
         order.setClosedAt(LocalDateTime.now());
         order.setStatus(OrderStatusEnum.CLOSED);
 
@@ -456,7 +430,11 @@ public class OrderService {
                 .orElseThrow(() ->
                         new EntityNotFoundException("Order item not found"));
 
-        OrderModel order = item.getOrder();
+        // WAITER e OWNER removem itens de comanda aberta. A comanda é travada
+        // para serializar com os pagamentos.
+        OrderModel order = orderRepository
+                .lockByIdAndEstablishmentId(item.getOrder().getId(), establishmentId)
+                .orElseThrow(() -> new EntityNotFoundException("Order not found"));
 
         if (order.getStatus() != OrderStatusEnum.OPEN) {
             throw new IllegalStateException(
@@ -464,6 +442,10 @@ public class OrderService {
         }
 
         orderItemsRepository.delete(item);
+        orderItemsRepository.flush();
+
+        // O total não pode ficar abaixo do já pago ou aguardando conciliação.
+        paymentService.requireTotalCoversPayments(order);
 
         recalculateSubtotal(order);
     }
