@@ -206,3 +206,14 @@ No PowerShell, troque `$PWD` por `${PWD}`.
   `order_audit_events` (remoção de item com snapshot, dispensa/restauração da
   taxa e etapas do Tap). Sem registros retroativos.
 - Validada em PostgreSQL 16.15 descartável; não aplicada no banco local.
+
+## V7: contrato do InfiniteTap
+
+- `V7__infinitetap_contract.sql` (aditiva): em `order_payments`, modalidade
+  `tap_payment_method` (CREDIT/DEBIT), `installments` (1 a 12, mínimo R$ 1,00 por
+  parcela, proibido no débito) e os dados do retorno do app (`reported_order_id`,
+  `card_brand`, `device_user_id`, `device_access_id`, `merchant_handle`,
+  `merchant_document`, `device_warning`). NSU e autorização reutilizam
+  `transaction_nsu`/`authorization_code`. Colunas NULL para os pagamentos
+  anteriores. Nova ação de auditoria `TAP_DEVICE_REPORT_REJECTED`.
+- Validada em PostgreSQL 16.15 descartável; não aplicada no banco local.

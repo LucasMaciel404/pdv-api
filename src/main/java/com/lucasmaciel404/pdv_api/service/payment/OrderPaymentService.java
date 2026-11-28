@@ -7,6 +7,9 @@ import com.lucasmaciel404.pdv_api.dto.enums.model.PaymentStatusEnum;
 import com.lucasmaciel404.pdv_api.dto.enums.model.UserRoleEnum;
 import com.lucasmaciel404.pdv_api.dto.request.CashPaymentRequest;
 import com.lucasmaciel404.pdv_api.dto.request.TapPaymentRequest;
+import com.lucasmaciel404.pdv_api.dto.request.TapStartRequest;
+import com.lucasmaciel404.pdv_api.dto.request.TapDeviceReportRequest;
+import com.lucasmaciel404.pdv_api.dto.enums.model.TapPaymentMethodEnum;
 import com.lucasmaciel404.pdv_api.dto.response.OrderFinancialSummaryResponse;
 import com.lucasmaciel404.pdv_api.dto.response.OrderPaymentResponse;
 import com.lucasmaciel404.pdv_api.exception.ApiException;
@@ -65,6 +68,21 @@ public class OrderPaymentService {
     public static final String CODE_PAYMENTS_EXCEED_TOTAL = "PAYMENTS_EXCEED_TOTAL";
     public static final String CODE_IDEMPOTENCY_KEY_REUSED = "IDEMPOTENCY_KEY_REUSED";
     public static final String CODE_PAYMENT_NOT_STARTED = "PAYMENT_NOT_STARTED";
+    public static final String CODE_TAP_AMOUNT_BELOW_MINIMUM = "TAP_AMOUNT_BELOW_MINIMUM";
+    public static final String CODE_TAP_PAYMENT_METHOD_REQUIRED = "TAP_PAYMENT_METHOD_REQUIRED";
+    public static final String CODE_TAP_INSTALLMENTS_INVALID = "TAP_INSTALLMENTS_INVALID";
+    public static final String CODE_TAP_ORDER_ID_MISMATCH = "TAP_ORDER_ID_MISMATCH";
+
+    /** Mínimo do InfiniteTap (documentação: amount >= 100 centavos) e de cada parcela. */
+    static final BigDecimal TAP_MINIMUM = new BigDecimal("1.00");
+    static final int TAP_MAX_INSTALLMENTS = 12;
+
+    /** Retorno do dispositivo recusado: a auditoria da recusa é mantida (sem rollback). */
+    public static class TapReportRejectedException extends ApiException {
+        public TapReportRejectedException(String message) {
+            super(HttpStatus.UNPROCESSABLE_ENTITY, CODE_TAP_ORDER_ID_MISMATCH, message);
+        }
+    }
 
     private final OrderRepository orderRepository;
     private final OrderItemsRepository orderItemsRepository;
@@ -149,13 +167,21 @@ public class OrderPaymentService {
 
         BigDecimal amount = OrderTotals.money(request.amount());
         requirePayable(amount, balance(order).availableToPay());
+        // Contrato antigo: modalidade opcional, mas validada se informada.
+        if (request.paymentMethod() != null) {
+            requireTapMethod(request.paymentMethod(), request.installments());
+        } else if (request.installments() != null) {
+            throw installmentsInvalid("Informe a modalidade (CREDIT) para usar parcelas.");
+        }
+        requireTapAmount(amount, request.installments());
 
         OrderPaymentModel payment = newPayment(order, link, PaymentMethodEnum.INFINITEPAY_TAP,
                 PaymentProviderEnum.INFINITEPAY, amount, request.clientRequestId(), Instant.now(clock));
         // Dados do dispositivo: apenas informativos, nunca confirmação.
         payment.setStatus(PaymentStatusEnum.DEVICE_REPORTED);
-        payment.setTransactionNsu(blankToNull(request.transactionNsu()));
-        payment.setAuthorizationCode(blankToNull(request.authorizationCode()));
+        payment.setTapPaymentMethod(request.paymentMethod());
+        payment.setInstallments(request.installments());
+        applyReport(payment, request.report());
         payment.setReportedAt(payment.getCreatedAt());
         paymentRepository.save(payment);
         audit(order, payment, OrderAuditActionEnum.TAP_DEVICE_REPORTED, link.getUser(), null);
@@ -173,9 +199,12 @@ public class OrderPaymentService {
      * dados para o Mobile montar o Deep Link; abrir o app não prova nada.
      */
     @Transactional
-    public TapStartResponse startTap(UUID orderId, BigDecimal requestedAmount, UUID clientRequestId,
-                                     String email, String header) {
+    public TapStartResponse startTap(UUID orderId, TapStartRequest request, String email, String header) {
         UserEstablishment link = requireOwner(email, header);
+        // Modalidade e parcelas antes de qualquer lock, pagamento ou reserva.
+        requireTapMethod(request.paymentMethod(), request.installments());
+        BigDecimal requestedAmount = request.amount();
+        UUID clientRequestId = request.clientRequestId();
         OrderModel order = lockOpenOrder(orderId, link);
 
         if (clientRequestId != null) {
@@ -194,34 +223,65 @@ public class OrderPaymentService {
         BigDecimal available = balance(order).availableToPay();
         BigDecimal amount = requestedAmount != null ? OrderTotals.money(requestedAmount) : available;
         requirePayable(amount, available);
+        requireTapAmount(amount, request.installments());
 
         OrderPaymentModel payment = newPayment(order, link, PaymentMethodEnum.INFINITEPAY_TAP,
                 PaymentProviderEnum.INFINITEPAY, amount, clientRequestId, Instant.now(clock));
         payment.setStatus(PaymentStatusEnum.PENDING);
+        payment.setTapPaymentMethod(request.paymentMethod());
+        payment.setInstallments(request.installments());
         paymentRepository.save(payment);
         audit(order, payment, OrderAuditActionEnum.TAP_STARTED, link.getUser(), null);
 
         return TapStartResponse.of(payment, toSummary(order, true), true);
     }
 
-    /** Retorno do dispositivo (OWNER): PENDING para DEVICE_REPORTED. Nunca confirma. */
-    @Transactional
-    public OrderFinancialSummaryResponse reportDevice(UUID orderId, UUID paymentId, String transactionNsu,
-                                                      String authorizationCode, String email, String header) {
+    /**
+     * Retorno do dispositivo (OWNER): PENDING para DEVICE_REPORTED. Nunca
+     * confirma, com ou sem {@code warning}.
+     *
+     * <ul>
+     *   <li>{@code orderId} ausente ou diferente da referência da tentativa:
+     *       recusado (422), auditado e sem nenhuma mudança no pagamento ou na
+     *       reserva.</li>
+     *   <li>Mesmo retorno repetido (mesmo order_id e NSU): devolve o estado
+     *       atual sem registrar de novo.</li>
+     * </ul>
+     */
+    @Transactional(noRollbackFor = TapReportRejectedException.class)
+    public OrderFinancialSummaryResponse reportDevice(UUID orderId, UUID paymentId, TapDeviceReportRequest report,
+                                                      String email, String header) {
         UserEstablishment link = requireOwner(email, header);
         OrderModel order = lockOpenOrder(orderId, link);
         OrderPaymentModel payment = requireTap(order, paymentId);
+
+        String reportedOrderId = blankToNull(report.orderId());
+        String reference = payment.getId().toString();
+        if (reportedOrderId == null || !reportedOrderId.equals(reference)) {
+            // Auditoria sem os dados do retorno (nada sensível é gravado ou logado).
+            audit(order, payment, OrderAuditActionEnum.TAP_DEVICE_REPORT_REJECTED, link.getUser(),
+                    reportedOrderId == null ? "order_id ausente" : "order_id divergente da tentativa");
+            throw new TapReportRejectedException(reportedOrderId == null
+                    ? "O retorno do InfinitePay não trouxe o order_id da tentativa."
+                    : "O order_id do retorno não corresponde a esta tentativa.");
+        }
+
+        if (payment.getStatus() == PaymentStatusEnum.DEVICE_REPORTED
+                && reference.equals(payment.getReportedOrderId())
+                && java.util.Objects.equals(payment.getTransactionNsu(), blankToNull(report.transactionNsu()))) {
+            return toSummary(order, true);
+        }
         if (payment.getStatus() != PaymentStatusEnum.PENDING) {
             throw new ApiException(HttpStatus.CONFLICT, CODE_PAYMENT_NOT_STARTED,
                     "O pagamento não está aguardando o retorno do dispositivo.");
         }
 
         payment.setStatus(PaymentStatusEnum.DEVICE_REPORTED);
-        payment.setTransactionNsu(blankToNull(transactionNsu));
-        payment.setAuthorizationCode(blankToNull(authorizationCode));
+        applyReport(payment, report);
         payment.setReportedAt(Instant.now(clock));
         paymentRepository.save(payment);
-        audit(order, payment, OrderAuditActionEnum.TAP_DEVICE_REPORTED, link.getUser(), null);
+        audit(order, payment, OrderAuditActionEnum.TAP_DEVICE_REPORTED, link.getUser(),
+                payment.getDeviceWarning() != null ? "retorno com warning" : null);
 
         return toSummary(order, true);
     }
@@ -474,6 +534,49 @@ public class OrderPaymentService {
         return payment;
     }
 
+    /** Modalidade obrigatória; crédito com 1 a 12 parcelas; débito sem parcelas. */
+    private static void requireTapMethod(TapPaymentMethodEnum method, Integer installments) {
+        if (method == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, CODE_TAP_PAYMENT_METHOD_REQUIRED,
+                    "Informe a modalidade do InfiniteTap: CREDIT ou DEBIT.");
+        }
+        if (method == TapPaymentMethodEnum.DEBIT && installments != null) {
+            throw installmentsInvalid("Pagamento no débito não aceita parcelas.");
+        }
+        if (method == TapPaymentMethodEnum.CREDIT
+                && (installments == null || installments < 1 || installments > TAP_MAX_INSTALLMENTS)) {
+            throw installmentsInvalid("No crédito, informe de 1 a " + TAP_MAX_INSTALLMENTS + " parcelas.");
+        }
+    }
+
+    /** Valor mínimo de R$ 1,00 e, no crédito, de R$ 1,00 por parcela. */
+    private static void requireTapAmount(BigDecimal amount, Integer installments) {
+        if (amount.compareTo(TAP_MINIMUM) < 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, CODE_TAP_AMOUNT_BELOW_MINIMUM,
+                    "O valor mínimo do InfiniteTap é " + brl(TAP_MINIMUM) + ".");
+        }
+        if (installments != null && amount.compareTo(TAP_MINIMUM.multiply(BigDecimal.valueOf(installments))) < 0) {
+            throw installmentsInvalid("Cada parcela precisa ser de pelo menos " + brl(TAP_MINIMUM) + ".");
+        }
+    }
+
+    private static ApiException installmentsInvalid(String message) {
+        return new ApiException(HttpStatus.BAD_REQUEST, CODE_TAP_INSTALLMENTS_INVALID, message);
+    }
+
+    /** Guarda os dados do retorno (diagnóstico e suporte); nenhum deles confirma o pagamento. */
+    private static void applyReport(OrderPaymentModel payment, TapDeviceReportRequest report) {
+        payment.setReportedOrderId(blankToNull(report.orderId()));
+        payment.setTransactionNsu(blankToNull(report.transactionNsu()));
+        payment.setAuthorizationCode(blankToNull(report.authorizationCode()));
+        payment.setCardBrand(blankToNull(report.cardBrand()));
+        payment.setDeviceUserId(blankToNull(report.userId()));
+        payment.setDeviceAccessId(blankToNull(report.accessId()));
+        payment.setMerchantHandle(blankToNull(report.handle()));
+        payment.setMerchantDocument(blankToNull(report.merchantDocument()));
+        payment.setDeviceWarning(blankToNull(report.warning()));
+    }
+
     private static boolean isOwner(UserEstablishment link) {
         return link.getRole() == UserRoleEnum.OWNER;
     }
@@ -537,7 +640,10 @@ public class OrderPaymentService {
                 p.getId(), p.getMethod(), p.getProvider(), p.getStatus(), p.getAmount(),
                 p.getReceivedAmount(), p.getChangeAmount(), p.getTransactionNsu(), p.getAuthorizationCode(),
                 p.getCreatedBy() != null ? p.getCreatedBy().getName() : null,
-                p.getCreatedAt(), p.getConfirmedAt(), p.getRejectedAt(), p.getRejectionReason()
+                p.getCreatedAt(), p.getConfirmedAt(), p.getRejectedAt(), p.getRejectionReason(),
+                p.getTapPaymentMethod(), p.getInstallments(), p.getReportedOrderId(), p.getCardBrand(),
+                p.getDeviceUserId(), p.getDeviceAccessId(), p.getMerchantHandle(), p.getMerchantDocument(),
+                p.getDeviceWarning()
         );
     }
 

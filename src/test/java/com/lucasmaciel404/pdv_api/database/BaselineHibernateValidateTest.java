@@ -77,7 +77,8 @@ class BaselineHibernateValidateTest {
                         "V3__establishment_subscription.sql",
                         "V4__migrate_legacy_subscriptions.sql",
                         "V5__order_payments.sql",
-                        "V6__payment_lifecycle_and_audit.sql"
+                        "V6__payment_lifecycle_and_audit.sql",
+                        "V7__infinitetap_contract.sql"
                 );
         assertThat(flyway.info().pending()).isEmpty();
     }

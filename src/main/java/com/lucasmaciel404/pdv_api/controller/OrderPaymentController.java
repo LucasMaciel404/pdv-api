@@ -107,7 +107,7 @@ public class OrderPaymentController {
             @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false) String establishmentId
     ) {
         TapStartResponse response = paymentService.startTap(orderId,
-                request != null ? request.amount() : null, request != null ? request.clientRequestId() : null,
+                request != null ? request : new TapStartRequest(null, null, null, null),
                 authentication.getName(), establishmentId);
         return ResponseEntity.status(response.created() ? HttpStatus.CREATED : HttpStatus.OK).body(response);
     }
@@ -122,8 +122,7 @@ public class OrderPaymentController {
             @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false) String establishmentId
     ) {
         return ResponseEntity.ok(paymentService.reportDevice(orderId, paymentId,
-                request != null ? request.transactionNsu() : null,
-                request != null ? request.authorizationCode() : null,
+                request != null ? request : new TapDeviceReportRequest(null, null, null),
                 authentication.getName(), establishmentId));
     }
 

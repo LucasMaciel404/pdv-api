@@ -107,4 +107,34 @@ public class OrderPaymentModel {
 
     @Column(name = "cancel_reason", length = 255)
     private String cancelReason;
+
+    // ---- InfiniteTap (V7) ----
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "tap_payment_method", length = 10)
+    private com.lucasmaciel404.pdv_api.dto.enums.model.TapPaymentMethodEnum tapPaymentMethod;
+
+    @Column(name = "installments")
+    private Integer installments;
+
+    @Column(name = "reported_order_id", length = 100)
+    private String reportedOrderId;
+
+    @Column(name = "card_brand", length = 40)
+    private String cardBrand;
+
+    @Column(name = "device_user_id", length = 100)
+    private String deviceUserId;
+
+    @Column(name = "device_access_id", length = 100)
+    private String deviceAccessId;
+
+    @Column(name = "merchant_handle", length = 100)
+    private String merchantHandle;
+
+    @Column(name = "merchant_document", length = 32)
+    private String merchantDocument;
+
+    @Column(name = "device_warning", length = 255)
+    private String deviceWarning;
 }

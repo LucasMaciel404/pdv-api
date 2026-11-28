@@ -3,6 +3,7 @@ package com.lucasmaciel404.pdv_api.dto.response;
 import com.lucasmaciel404.pdv_api.dto.enums.model.PaymentMethodEnum;
 import com.lucasmaciel404.pdv_api.dto.enums.model.PaymentProviderEnum;
 import com.lucasmaciel404.pdv_api.dto.enums.model.PaymentStatusEnum;
+import com.lucasmaciel404.pdv_api.dto.enums.model.TapPaymentMethodEnum;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -22,6 +23,16 @@ public record OrderPaymentResponse(
         Instant createdAt,
         Instant confirmedAt,
         Instant rejectedAt,
-        String rejectionReason
+        String rejectionReason,
+        // InfiniteTap (V7). Só chegam ao OWNER: a visão do WAITER não inclui lançamentos Tap.
+        TapPaymentMethodEnum tapPaymentMethod,
+        Integer installments,
+        String reportedOrderId,
+        String cardBrand,
+        String deviceUserId,
+        String deviceAccessId,
+        String merchantHandle,
+        String merchantDocument,
+        String deviceWarning
 ) {
 }

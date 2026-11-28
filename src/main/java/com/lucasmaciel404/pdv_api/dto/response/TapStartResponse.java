@@ -7,9 +7,13 @@ import java.math.BigDecimal;
 import java.util.UUID;
 
 /**
- * Tentativa InfiniteTap iniciada (PENDING, valor reservado). O Mobile usa
- * {@code amountInCents} e {@code reference} para montar o Deep Link do app
- * InfinitePay; o retorno do app não confirma o pagamento.
+ * Tentativa InfiniteTap iniciada (PENDING, valor reservado). O Mobile monta o
+ * Deep Link do app InfinitePay com {@code amountInCents} (amount),
+ * {@code paymentMethod} (payment_method), {@code installments} (só no
+ * crédito) e {@code reference} (order_id, que o retorno precisa repetir).
+ * result_url, app_client_referrer e af_force_deeplink pertencem ao app e não
+ * vêm do Backend; handle e documento da conta não estão configurados no
+ * Backend. O retorno do app não confirma o pagamento.
  *
  * @param created false quando foi repetição do mesmo clientRequestId
  */
@@ -20,6 +24,8 @@ public record TapStartResponse(
         BigDecimal amount,
         long amountInCents,
         String reference,
+        String paymentMethod,
+        Integer installments,
         boolean created,
         OrderFinancialSummaryResponse summary
 ) {
@@ -32,6 +38,8 @@ public record TapStartResponse(
                 payment.getAmount(),
                 payment.getAmount().movePointRight(2).longValueExact(),
                 payment.getId().toString(),
+                payment.getTapPaymentMethod() != null ? payment.getTapPaymentMethod().deepLinkValue() : null,
+                payment.getInstallments(),
                 created,
                 summary
         );
