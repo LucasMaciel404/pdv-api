@@ -4,6 +4,7 @@ import com.lucasmaciel404.pdv_api.dto.enums.model.OrderStatusEnum;
 import com.lucasmaciel404.pdv_api.dto.enums.model.PaymentMethodEnum;
 import com.lucasmaciel404.pdv_api.dto.enums.model.PaymentProviderEnum;
 import com.lucasmaciel404.pdv_api.dto.enums.model.PaymentStatusEnum;
+import com.lucasmaciel404.pdv_api.dto.enums.model.RefundStatusEnum;
 import com.lucasmaciel404.pdv_api.dto.enums.model.UserRoleEnum;
 import com.lucasmaciel404.pdv_api.dto.request.CashPaymentRequest;
 import com.lucasmaciel404.pdv_api.dto.enums.model.TapDeviceIncidentKindEnum;
@@ -44,6 +45,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -76,6 +78,8 @@ public class OrderPaymentService {
     public static final String CODE_CASH_RECEIVED_INSUFFICIENT = "CASH_RECEIVED_INSUFFICIENT";
     public static final String CODE_PAYMENT_NOT_PENDING = "PAYMENT_NOT_PENDING";
     public static final String CODE_BALANCE_DUE = "BALANCE_DUE";
+    public static final String CODE_ORDER_HAS_CONFIRMED_PAYMENTS = "ORDER_HAS_CONFIRMED_PAYMENTS";
+    public static final String CODE_ORDER_HAS_PENDING_PAYMENTS = "ORDER_HAS_PENDING_PAYMENTS";
     public static final String CODE_PAYMENTS_EXCEED_TOTAL = "PAYMENTS_EXCEED_TOTAL";
     public static final String CODE_IDEMPOTENCY_KEY_REUSED = "IDEMPOTENCY_KEY_REUSED";
     public static final String CODE_TAP_AMOUNT_BELOW_MINIMUM = "TAP_AMOUNT_BELOW_MINIMUM";
@@ -115,6 +119,7 @@ public class OrderPaymentService {
     private final com.lucasmaciel404.pdv_api.service.infinitepay.InfinitePayConfigService infinitePayConfigService;
     private final com.lucasmaciel404.pdv_api.service.crypto.DocumentCipher documentCipher;
     private final Clock clock;
+    private final com.lucasmaciel404.pdv_api.repository.OrderPaymentRefundRepository refundRepository;
 
     /** Resultado de um registro: {@code created=false} quando foi repetição. */
     public record Registration(OrderFinancialSummaryResponse summary, boolean created) {
@@ -378,8 +383,16 @@ public class OrderPaymentService {
         UserEstablishment link = requireOwner(email, header);
         OrderModel order = orderRepository.findByIdAndEstablishment_Id(orderId, link.getEstablishment().getId())
                 .orElseThrow(() -> orderNotFound(orderId));
-        return toResponse(paymentRepository.findByIdAndOrder_Id(paymentId, order.getId())
-                .orElseThrow(() -> new EntityNotFoundException("Pagamento não encontrado: " + paymentId)));
+        OrderPaymentModel payment = paymentRepository.findByIdAndOrder_Id(paymentId, order.getId())
+                .orElseThrow(() -> new EntityNotFoundException("Pagamento não encontrado: " + paymentId));
+        return toResponse(payment, refundSums(payment.getId()));
+    }
+
+    /** Estornos de um pagamento (V13). */
+    public RefundSums refundSums(UUID paymentId) {
+        return new RefundSums(
+                OrderTotals.money(refundRepository.sumByPaymentAndStatus(paymentId, RefundStatusEnum.CONFIRMED)),
+                OrderTotals.money(refundRepository.sumByPaymentAndStatus(paymentId, RefundStatusEnum.PENDING)));
     }
 
     // ---------------------------------------------------------------------
@@ -427,6 +440,23 @@ public class OrderPaymentService {
         return balance.totals();
     }
 
+    /**
+     * Cancelamento (comanda já travada): recusa com pagamento confirmado
+     * (dinheiro ou Tap conciliado; o tratamento é o estorno) ou com tentativa
+     * ainda em andamento (PENDING ou DEVICE_REPORTED, que pode virar
+     * CONFIRMED). REJECTED e CANCELED são terminais e não impedem.
+     */
+    public void requireCancelable(OrderModel order) {
+        if (paymentRepository.existsByOrder_IdAndStatusIn(order.getId(), List.of(PaymentStatusEnum.CONFIRMED))) {
+            throw new ApiException(HttpStatus.CONFLICT, CODE_ORDER_HAS_CONFIRMED_PAYMENTS,
+                    "A comanda tem pagamento confirmado e não pode ser cancelada.");
+        }
+        if (paymentRepository.existsByOrder_IdAndStatusIn(order.getId(), PaymentStatusEnum.RESERVING)) {
+            throw new ApiException(HttpStatus.CONFLICT, CODE_ORDER_HAS_PENDING_PAYMENTS,
+                    "A comanda tem tentativa de pagamento em andamento. Conclua, recuse ou cancele a tentativa antes.");
+        }
+    }
+
     /** Após reduzir o total (remoção de item, dispensa da taxa): pago + pendente ≤ total. */
     public void requireTotalCoversPayments(OrderModel order) {
         Balance balance = balance(order);
@@ -452,11 +482,15 @@ public class OrderPaymentService {
         boolean open = order.getStatus() == OrderStatusEnum.OPEN;
         List<OrderPaymentModel> rows = paymentRepository.findAllByOrder_IdOrderByCreatedAtAsc(order.getId());
         boolean legacy = isLegacyUntracked(order, rows.isEmpty());
+        // Estornos (V13): uma consulta para a comanda, agrupada por pagamento.
+        Map<UUID, RefundSums> refunds = RefundSums.byGroup(refundRepository.sumByPaymentForOrder(order.getId()));
         List<OrderPaymentResponse> history = rows.stream()
                 .filter(p -> details || p.getMethod() == PaymentMethodEnum.CASH)
-                .map(this::toResponse)
+                .map(p -> toResponse(p, refunds.getOrDefault(p.getId(), RefundSums.NONE)))
                 .toList();
         BigDecimal zero = OrderTotals.money(BigDecimal.ZERO);
+        RefundSums orderRefunds = RefundSums.total(refunds.values());
+        BigDecimal refunded = OrderTotals.money(orderRefunds.refunded());
 
         return new OrderFinancialSummaryResponse(
                 order.getId(),
@@ -468,12 +502,16 @@ public class OrderPaymentService {
                 balance.totals().total(),
                 balance.paid(),
                 balance.pending(),
-                // Encerrada pelo fluxo anterior: nada a cobrar, sem inventar pagamentos.
-                legacy ? zero : balance.balanceDue(),
+                // Encerrada pelo fluxo anterior ou cancelada: nada a cobrar.
+                legacy || order.getStatus() == OrderStatusEnum.CANCELED ? zero : balance.balanceDue(),
                 open ? balance.availableToPay() : zero,
                 open && balance.pending().signum() == 0 && balance.balanceDue().signum() == 0,
                 legacy,
-                history
+                history,
+                refunded,
+                OrderTotals.money(orderRefunds.pending()),
+                OrderTotals.money(balance.paid().subtract(refunded)),
+                orderRefunds.available(balance.paid())
         );
     }
 
@@ -482,8 +520,9 @@ public class OrderPaymentService {
      * sem o percentual congelado. Todo fechamento da T9 congela o percentual
      * (V5), então uma comanda fechada no fluxo novo nunca é tratada como
      * antiga, mesmo com total zero. Os dados históricos não são alterados.
+     * Público para o histórico de pedidos aplicar a mesma regra.
      */
-    static boolean isLegacyUntracked(OrderModel order, boolean noPayments) {
+    public static boolean isLegacyUntracked(OrderModel order, boolean noPayments) {
         return order.getStatus() == OrderStatusEnum.CLOSED
                 && !order.isServiceFeePercentageFrozen()
                 && noPayments;
@@ -681,7 +720,8 @@ public class OrderPaymentService {
         return payment;
     }
 
-    private OrderPaymentResponse toResponse(OrderPaymentModel p) {
+    private OrderPaymentResponse toResponse(OrderPaymentModel p, RefundSums refunds) {
+        boolean confirmed = p.getStatus() == PaymentStatusEnum.CONFIRMED;
         UUID establishmentId = p.getEstablishment().getId();
         String sentDoc = documentCipher.tryDecrypt(p.getSentDocNumber(), establishmentId);
         String returnedDoc = documentCipher.tryDecrypt(p.getMerchantDocument(), establishmentId);
@@ -700,7 +740,10 @@ public class OrderPaymentService {
                 p.getMethod() == PaymentMethodEnum.INFINITEPAY_TAP
                         ? incidentRepository.findAllByPayment_IdOrderByReportedAtAsc(p.getId()).stream()
                                 .map(i -> toIncidentResponse(i, establishmentId)).toList()
-                        : List.of()
+                        : List.of(),
+                OrderTotals.money(refunds.refunded()),
+                OrderTotals.money(refunds.pending()),
+                confirmed ? refunds.available(p.getAmount()) : OrderTotals.money(BigDecimal.ZERO)
         );
     }
 

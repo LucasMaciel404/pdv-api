@@ -87,6 +87,20 @@ public class OrderModel {
     @Column(name = "service_fee_waived_at")
     private java.time.Instant serviceFeeWaivedAt;
 
+    /** Cancelamento (V12): quando, por quem e o motivo opcional. */
+    @JsonIgnore
+    @Column(name = "canceled_at")
+    private java.time.Instant canceledAt;
+
+    @JsonIgnore
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "canceled_by")
+    private UserModel canceledBy;
+
+    @JsonIgnore
+    @Column(name = "cancel_reason", length = 255)
+    private String cancelReason;
+
     @PrePersist
     private void prePersist() {
         if (status == null) {

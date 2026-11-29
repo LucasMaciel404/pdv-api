@@ -3,8 +3,11 @@ package com.lucasmaciel404.pdv_api.repository;
 import com.lucasmaciel404.pdv_api.dto.enums.model.OrderStatusEnum;
 import com.lucasmaciel404.pdv_api.model.OrderModel;
 import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -49,6 +52,53 @@ public interface OrderRepository extends JpaRepository<OrderModel, UUID> {
             OrderStatusEnum status,
             LocalDateTime start,
             LocalDateTime end
+    );
+
+    /**
+     * Congela o percentual da taxa nas comandas OPEN que ainda não têm
+     * snapshot (abertas antes do snapshot na abertura), com o percentual que
+     * elas já estavam usando. Chamado antes de mudar a configuração do
+     * estabelecimento, para que nenhuma comanda aberta mude de valor.
+     * Comandas CLOSED nunca são alteradas.
+     *
+     * @return quantidade de comandas congeladas
+     */
+    @Modifying(flushAutomatically = true)
+    @Query("update OrderModel o set o.serviceFeePercentage = :percentage, o.serviceFeePercentageFrozen = true"
+            + " where o.establishment.id = :establishmentId"
+            + " and o.status = com.lucasmaciel404.pdv_api.dto.enums.model.OrderStatusEnum.OPEN"
+            + " and o.serviceFeePercentageFrozen = false")
+    int freezeOpenOrdersServiceFee(
+            @Param("establishmentId") UUID establishmentId,
+            @Param("percentage") java.math.BigDecimal percentage
+    );
+
+    /**
+     * Histórico: pedidos do estabelecimento criados em [from, to), nos status
+     * informados. Paginado e ordenado no banco (pelo {@link Pageable}); mesa,
+     * cartão e estabelecimento vêm na mesma consulta (sem N+1). Só associações
+     * para um, então o LIMIT/OFFSET é aplicado pelo PostgreSQL.
+     */
+    @Query(
+            value = "select o from OrderModel o"
+                    + " join fetch o.table"
+                    + " left join fetch o.card"
+                    + " join fetch o.establishment"
+                    + " left join fetch o.canceledBy"
+                    + " where o.establishment.id = :establishmentId"
+                    + " and o.status in :statuses"
+                    + " and o.createdAt >= :from and o.createdAt < :to",
+            countQuery = "select count(o) from OrderModel o"
+                    + " where o.establishment.id = :establishmentId"
+                    + " and o.status in :statuses"
+                    + " and o.createdAt >= :from and o.createdAt < :to"
+    )
+    Page<OrderModel> findHistory(
+            @Param("establishmentId") UUID establishmentId,
+            @Param("statuses") Collection<OrderStatusEnum> statuses,
+            @Param("from") LocalDateTime from,
+            @Param("to") LocalDateTime to,
+            Pageable pageable
     );
 
 }

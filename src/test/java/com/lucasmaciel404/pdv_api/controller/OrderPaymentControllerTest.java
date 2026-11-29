@@ -105,6 +105,7 @@ class OrderPaymentControllerTest {
         BigDecimal total = new BigDecimal("27.50");
         BigDecimal zero = new BigDecimal("0.00");
         return new OrderFinancialSummaryResponse(ORDER, OrderStatusEnum.OPEN, new BigDecimal("25.00"),
-                BigDecimal.TEN, false, new BigDecimal("2.50"), total, total, zero, zero, zero, true, false, List.of());
+                BigDecimal.TEN, false, new BigDecimal("2.50"), total, total, zero, zero, zero, true, false, List.of(),
+                zero, zero, total, total);
     }
 }

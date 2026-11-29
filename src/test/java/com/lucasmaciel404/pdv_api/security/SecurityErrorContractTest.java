@@ -202,6 +202,56 @@ class SecurityErrorContractTest {
         assertError(bearer(get("/test/protected"), token), 403, "USER_INACTIVE", "/test/protected");
     }
 
+    // ---------- troca de senha (V14) ----------
+
+    @Test
+    void tokensIssuedBeforeThePasswordChangeAreRejected() throws Exception {
+        java.time.Instant changedAt = java.time.Instant.now().minusSeconds(60);
+        UserModel changed = user("changed@test.com", true);
+        changed.setPasswordChangedAt(changedAt);
+        when(userRepository.findByEmail("changed@test.com")).thenReturn(Optional.of(changed));
+
+        // Emitido 2 minutos antes da troca: sessão encerrada, mesmo dentro da validade.
+        String before = tokenIssuedAt("changed@test.com", changedAt.minusSeconds(120));
+        assertError(bearer(get("/test/protected"), before), 401, "TOKEN_INVALID", "/test/protected");
+
+        // Emitido no mesmo segundo da troca (o login logo depois dela) e depois: valem.
+        bearer(get("/test/protected"), tokenIssuedAt("changed@test.com", changedAt))
+                .andExpect(status().isOk());
+        bearer(get("/test/protected"), jwtUtil.generateToken("changed@test.com"))
+                .andExpect(status().isOk());
+
+        // Rotas públicas continuam ignorando o token antigo.
+        bearer(get("/auth/ping"), before).andExpect(status().isOk());
+    }
+
+    @Test
+    void tokensWithMillisecondIssueTimeAreRevokedEvenInTheSameSecondOfTheChange() throws Exception {
+        // Troca de senha no meio de um segundo (x.600); token emitido em x.200 do mesmo segundo.
+        java.time.Instant second = java.time.Instant.now().minusSeconds(30).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        java.time.Instant changedAt = second.plusMillis(600);
+        UserModel changed = user("same-second@test.com", true);
+        changed.setPasswordChangedAt(changedAt);
+        when(userRepository.findByEmail("same-second@test.com")).thenReturn(Optional.of(changed));
+
+        String before = tokenWithMillis("same-second@test.com", second.plusMillis(200));
+        assertError(bearer(get("/test/protected"), before), 401, "TOKEN_INVALID", "/test/protected");
+
+        String after = tokenWithMillis("same-second@test.com", second.plusMillis(900));
+        bearer(get("/test/protected"), after).andExpect(status().isOk());
+
+        // Tokens emitidos agora pelo JwtUtil trazem iat_ms e valem.
+        bearer(get("/test/protected"), jwtUtil.generateToken("same-second@test.com")).andExpect(status().isOk());
+        org.assertj.core.api.Assertions.assertThat(
+                jwtUtil.parseClaims(jwtUtil.generateToken("x@test.com")).get("iat_ms")).isNotNull();
+    }
+
+    @Test
+    void usersThatNeverChangedThePasswordKeepEveryValidToken() throws Exception {
+        String old = tokenIssuedAt("active@test.com", java.time.Instant.now().minusSeconds(3_000));
+        bearer(get("/test/protected"), old).andExpect(status().isOk());
+    }
+
     @Test
     void authenticatedUserWithoutPermissionIs403() throws Exception {
         assertError(bearer(get("/test/forbidden"), validToken()), 403, "PERMISSION_DENIED", "/test/forbidden")
@@ -280,6 +330,29 @@ class SecurityErrorContractTest {
 
     private String validToken() {
         return jwtUtil.generateToken("active@test.com");
+    }
+
+    /** Como o JwtUtil atual: iat em segundos e iat_ms em milissegundos. */
+    private static String tokenWithMillis(String email, java.time.Instant issuedAt) {
+        return io.jsonwebtoken.Jwts.builder()
+                .setSubject(email)
+                .setIssuedAt(java.util.Date.from(issuedAt))
+                .claim(JwtUtil.ISSUED_AT_MILLIS_CLAIM, issuedAt.toEpochMilli())
+                .setExpiration(java.util.Date.from(java.time.Instant.now().plusSeconds(3_600)))
+                .signWith(io.jsonwebtoken.security.Keys.hmacShaKeyFor(SECRET.getBytes()),
+                        io.jsonwebtoken.SignatureAlgorithm.HS256)
+                .compact();
+    }
+
+    /** Token assinado com a chave de teste e um iat escolhido (expira em 1 hora). */
+    private static String tokenIssuedAt(String email, java.time.Instant issuedAt) {
+        return io.jsonwebtoken.Jwts.builder()
+                .setSubject(email)
+                .setIssuedAt(java.util.Date.from(issuedAt))
+                .setExpiration(java.util.Date.from(java.time.Instant.now().plusSeconds(3_600)))
+                .signWith(io.jsonwebtoken.security.Keys.hmacShaKeyFor(SECRET.getBytes()),
+                        io.jsonwebtoken.SignatureAlgorithm.HS256)
+                .compact();
     }
 
     private static UserModel user(String email, boolean active) {

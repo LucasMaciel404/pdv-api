@@ -1,12 +1,15 @@
 package com.lucasmaciel404.pdv_api.controller;
 
 import com.lucasmaciel404.pdv_api.dto.request.AddItemsRequest;
+import com.lucasmaciel404.pdv_api.dto.request.CancelOrderRequest;
+import com.lucasmaciel404.pdv_api.dto.response.OrderCancellationResponse;
 import com.lucasmaciel404.pdv_api.dto.response.CreateOrderRequest;
 import com.lucasmaciel404.pdv_api.dto.response.CreateOrderResponse;
 import com.lucasmaciel404.pdv_api.dto.response.GetOrderByCardIdResponse;
 import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
 import com.lucasmaciel404.pdv_api.service.OrderService;
 
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -98,6 +101,27 @@ public class OrderController {
     ) {
         orderService.closeByOrderId(orderId, authentication.getName(), establishmentId);
         return ResponseEntity.noContent().build();
+    }
+
+    /**
+     * Cancela uma comanda aberta (OWNER e WAITER). Corpo opcional
+     * {@code { "reason": "..." }}. 200 com o cancelamento; repetir devolve o
+     * cancelamento original. Veja {@link OrderService#cancelByOrderId}.
+     */
+    @PostMapping("/cancel/{orderId}")
+    public ResponseEntity<OrderCancellationResponse> cancelOrder(
+            @PathVariable UUID orderId,
+            @Valid @RequestBody(required = false) CancelOrderRequest request,
+            Authentication authentication,
+            @RequestHeader(value = EstablishmentContextResolver.HEADER, required = false)
+            String establishmentId
+    ) {
+        return ResponseEntity.ok(orderService.cancelByOrderId(
+                orderId,
+                request != null ? request.reason() : null,
+                authentication.getName(),
+                establishmentId
+        ));
     }
 
     @DeleteMapping("/items/{itemId}")

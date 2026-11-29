@@ -43,6 +43,12 @@ public record OrderPaymentResponse(
         Boolean handleMatches,
         Boolean documentMatches,
         // Retornos tardios ou divergentes (V10), em ordem de chegada; nunca alteram o pagamento.
-        List<TapDeviceIncidentResponse> deviceIncidents
+        List<TapDeviceIncidentResponse> deviceIncidents,
+        // Estornos (V13). amount continua sendo o valor recebido; estes campos não o alteram.
+        // refundedAmount: estornos CONFIRMED (devolvido). pendingRefundAmount: PENDING (não devolvido).
+        // refundableAmount: quanto ainda pode ser estornado (0 se o pagamento não está CONFIRMED).
+        BigDecimal refundedAmount,
+        BigDecimal pendingRefundAmount,
+        BigDecimal refundableAmount
 ) {
 }

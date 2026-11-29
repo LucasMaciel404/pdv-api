@@ -138,6 +138,11 @@ public class UserService {
         );
     }
 
+    /**
+     * Uma transação: a nova senha, o instante da troca e o token marcado como
+     * usado são gravados juntos (sem senha trocada com token ainda reutilizável).
+     */
+    @org.springframework.transaction.annotation.Transactional
     public void resetPassword(ResetPasswordRequestDTO request) {
 
         PasswordResetTokenModel resetToken =
@@ -163,6 +168,8 @@ public class UserService {
         UserModel user = resetToken.getUser();
 
         user.setPassword( passwordEncoder.encode(request.newPassword()) );
+        // Encerra as sessões abertas com a senha anterior (V14).
+        user.setPasswordChangedAt(java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS));
 
         userRepository.save(user);
 

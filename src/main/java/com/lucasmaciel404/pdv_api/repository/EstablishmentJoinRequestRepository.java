@@ -11,6 +11,9 @@ import java.util.UUID;
 public interface EstablishmentJoinRequestRepository
         extends JpaRepository<EstablishmentJoinRequest, UUID> {
 
+    /** Remove as solicitações do usuário no estabelecimento (remoção do vínculo). */
+    long deleteByEstablishmentIdAndUserId(UUID establishmentId, UUID userId);
+
     boolean existsByEstablishmentIdAndUserIdAndStatus(
             UUID establishmentId,
             UUID userId,

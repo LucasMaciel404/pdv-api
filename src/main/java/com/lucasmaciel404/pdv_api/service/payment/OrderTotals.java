@@ -30,8 +30,21 @@ public record OrderTotals(
 
     static final BigDecimal HUNDRED = new BigDecimal("100");
 
+    /**
+     * Valores gravados na própria comanda, sem recalcular pelos itens: fechada
+     * (gravados no fechamento) ou cancelada por esta versão (gravados no
+     * cancelamento, V12).
+     */
+    public static boolean hasRecordedTotals(OrderModel order) {
+        if (order.getTotalAmount() == null) {
+            return false;
+        }
+        return order.getStatus() == OrderStatusEnum.CLOSED
+                || (order.getStatus() == OrderStatusEnum.CANCELED && order.getCanceledAt() != null);
+    }
+
     public static OrderTotals of(OrderModel order, List<OrderItemsModel> items) {
-        if (order.getStatus() == OrderStatusEnum.CLOSED && order.getTotalAmount() != null) {
+        if (hasRecordedTotals(order)) {
             return new OrderTotals(
                     money(order.getSubtotalAmount()),
                     order.getServiceFeePercentage(),

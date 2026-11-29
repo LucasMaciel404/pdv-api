@@ -7,6 +7,9 @@ import com.lucasmaciel404.pdv_api.dto.mapper.OrderItemMapper;
 import com.lucasmaciel404.pdv_api.dto.mapper.OrderMapper;
 import com.lucasmaciel404.pdv_api.dto.response.CreateOrderResponse;
 import com.lucasmaciel404.pdv_api.dto.response.GetOrderByCardIdResponse;
+import com.lucasmaciel404.pdv_api.dto.response.OrderCancellationResponse;
+import com.lucasmaciel404.pdv_api.exception.ErrorCodes;
+import com.lucasmaciel404.pdv_api.model.UserModel;
 import com.lucasmaciel404.pdv_api.dto.response.OrderItemResponse;
 import com.lucasmaciel404.pdv_api.exception.ApiException;
 import com.lucasmaciel404.pdv_api.model.CardModel;
@@ -31,7 +34,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 import jakarta.transaction.Transactional;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -58,6 +63,7 @@ public class OrderService {
     public static final String CODE_PRODUCT_INACTIVE = "PRODUCT_INACTIVE";
     public static final String CODE_CARD_IN_USE = "CARD_IN_USE";
     public static final String CODE_TABLE_OCCUPIED = "TABLE_OCCUPIED";
+    public static final String CODE_ORDER_CLOSED = "ORDER_CLOSED";
 
     // Mensagens legadas mantidas para o Mobile, que exibe o campo message.
     static final String MESSAGE_CARD_IN_USE = "Card is already linked to another table.";
@@ -187,6 +193,12 @@ public class OrderService {
         order.setTable(table);
         order.setCard(card);
         order.setEstablishment(table.getEstablishment());
+
+        // Snapshot da taxa de serviço na abertura: a comanda guarda o percentual
+        // configurado agora, e mudanças posteriores na configuração do
+        // estabelecimento não alteram o seu total.
+        order.setServiceFeePercentage(OrderTotals.effectivePercentage(order));
+        order.setServiceFeePercentageFrozen(true);
 
         return orderRepository.save(order);
     }
@@ -433,6 +445,101 @@ public class OrderService {
 
         // Com o pedido CLOSED, mesa e cartão deixam de estar ocupados.
         orderRepository.save(order);
+    }
+
+    /**
+     * Cancela uma comanda aberta (OPEN → CANCELED). OWNER e WAITER.
+     *
+     * <ul>
+     *   <li>A comanda é travada (mesmo lock do fechamento e dos pagamentos):
+     *       uma confirmação de pagamento e um cancelamento simultâneos nunca
+     *       terminam com uma comanda paga e cancelada.</li>
+     *   <li>Recusa com pagamento confirmado ou tentativa em andamento
+     *       ({@link OrderPaymentService#requireCancelable}). Nada é estornado,
+     *       e nenhum pagamento ou item é apagado.</li>
+     *   <li>Grava os valores do momento (como o fechamento), quando, quem e o
+     *       motivo. Mesa e cartão ficam livres porque a ocupação só considera
+     *       comandas OPEN (índices da V2), igual ao fechamento.</li>
+     *   <li>Já cancelada: devolve o cancelamento original, sem alterar nada
+     *       (idempotente). Fechada: 409 {@code ORDER_CLOSED}.</li>
+     * </ul>
+     */
+    @Transactional
+    public OrderCancellationResponse cancelByOrderId(
+            UUID orderId,
+            String reason,
+            String email,
+            String establishmentHeader
+    ) {
+        UUID establishmentId = requireOrderAccess(email, establishmentHeader);
+
+        OrderModel order = orderRepository
+                .lockByIdAndEstablishmentId(orderId, establishmentId)
+                .orElseThrow(() ->
+                        new EntityNotFoundException("Order not found: " + orderId));
+
+        if (order.getStatus() == OrderStatusEnum.CANCELED) {
+            return toCancellation(order);
+        }
+
+        if (order.getStatus() != OrderStatusEnum.OPEN) {
+            throw new ApiException(HttpStatus.CONFLICT, CODE_ORDER_CLOSED,
+                    "A comanda já foi fechada e não pode ser cancelada.");
+        }
+
+        paymentService.requireCancelable(order);
+
+        OrderTotals totals = paymentService.balance(order).totals();
+
+        order.setSubtotalAmount(totals.subtotal());
+        order.setServiceFeePercentage(totals.serviceFeePercentage());
+        order.setServiceFeePercentageFrozen(true);
+        order.setServiceFeeAmount(totals.serviceFeeAmount());
+        order.setTotalAmount(totals.total());
+        // Precisão do PostgreSQL (microssegundos): a resposta e as consultas
+        // seguintes mostram o mesmo instante.
+        order.setCanceledAt(Instant.now().truncatedTo(ChronoUnit.MICROS));
+        order.setCanceledBy(accessService.requireAuthenticatedUser(email));
+        order.setCancelReason(normalizeReason(reason));
+        order.setStatus(OrderStatusEnum.CANCELED);
+
+        return toCancellation(orderRepository.save(order));
+    }
+
+    private static String normalizeReason(String reason) {
+        if (reason == null || reason.isBlank()) {
+            return null;
+        }
+        String trimmed = reason.trim();
+        if (trimmed.length() > 255) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, ErrorCodes.VALIDATION_ERROR,
+                    "O motivo pode ter no máximo 255 caracteres.");
+        }
+        return trimmed;
+    }
+
+    private OrderCancellationResponse toCancellation(OrderModel order) {
+        // Valores gravados no cancelamento; sem eles (linha CANCELED antiga),
+        // o cálculo pelos itens, que continuam na comanda.
+        OrderTotals totals = paymentService.balance(order).totals();
+        UserModel canceledBy = order.getCanceledBy();
+
+        return new OrderCancellationResponse(
+                order.getId(),
+                order.getStatus(),
+                order.getTable().getNumber(),
+                order.getCard() != null ? order.getCard().getCardCode() : null,
+                order.getCreatedAt(),
+                order.getCanceledAt(),
+                canceledBy != null ? canceledBy.getId() : null,
+                canceledBy != null ? canceledBy.getName() : null,
+                order.getCancelReason(),
+                totals.subtotal(),
+                totals.serviceFeePercentage(),
+                totals.serviceFeeWaived(),
+                totals.serviceFeeAmount(),
+                totals.total()
+        );
     }
 
 

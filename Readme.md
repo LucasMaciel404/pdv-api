@@ -181,7 +181,7 @@ Defina as variáveis na sua IDE (no IntelliJ: **Run → Edit Configurations → 
 
 ### 5. Prepare o banco (Flyway)
 
-O schema é versionado em `src/main/resources/db/migration` (V1 a V9).
+O schema é versionado em `src/main/resources/db/migration` (V1 a V14). O código atual depende delas: rode a API com `FLYWAY_ENABLED=true` em qualquer banco usado com esta versão.
 
 - **Banco novo:** inicie com `FLYWAY_ENABLED=true`. O Flyway cria tudo a partir da V1.
 - **Banco existente sem histórico do Flyway:** registre o baseline antes, conforme [`database/README.md`](database/README.md).
@@ -255,15 +255,18 @@ O JWT carrega apenas o e-mail. O papel é resolvido no servidor, pelo vínculo d
 | Base | Assunto |
 | --- | --- |
 | `/auth` | cadastro, login, recuperação de senha |
-| `/me` | usuário logado, vínculos e estado da assinatura de cada estabelecimento |
+| `/me` | usuário logado, vínculos e estado da assinatura de cada estabelecimento; troca do nome (`PATCH /me`) e da senha (`POST /me/password`) |
 | `/establishments` | estabelecimentos e vínculos |
+| `/establishments/{id}/members` | funcionários: listar, alterar papel (OWNER/WAITER), remover vínculo |
+| `/establishments/{id}/service-fee` | taxa de serviço do estabelecimento (vale para comandas novas) |
 | `/establishment-join-requests` | pedidos de entrada como garçom |
 | `/establishments/{id}/subscription` | sincronização da assinatura com a Stripe |
 | `/establishments/{id}/infinitepay-config` | conta InfinitePay do estabelecimento |
 | `/products`, `/tables`, `/card` | catálogo, mesas e cartões NFC |
-| `/order` | comandas e itens |
+| `/order` | comandas e itens, fechamento, cancelamento (`/order/cancel/{id}`) e histórico (`/order/history`) |
 | `/order/{id}/payments` | resumo financeiro, dinheiro, InfiniteTap e conciliação |
-| `/dashboard` | indicadores do estabelecimento |
+| `/order/{id}/…/refunds` | estornos manuais de pagamentos de comandas fechadas |
+| `/dashboard` | indicadores do estabelecimento (bruto e líquido de estornos) |
 | `/stripe` | checkout, portal do cliente e webhook |
 
 ### Erros
@@ -346,6 +349,7 @@ Procedimentos de baseline, backup, verificação e rollback: [`database/README.m
 
 - 🚫 Nenhum segredo no repositório. Tudo vem de variáveis de ambiente ou de um secret manager.
 - 🔐 Senhas com BCrypt; JWT sem dados de permissão nas claims.
+- 🔄 Trocar ou redefinir a senha encerra as sessões: tokens emitidos antes da troca deixam de valer (V14).
 - ⏱️ Rate limit distribuído no login. Se o Redis cair, o login continua funcionando (*fail-open*).
 - 🧮 Valores, status e permissões enviados pelo cliente nunca são aceitos como verdade.
 - 🪪 CPF/CNPJ com AES-256-GCM, amarrados ao estabelecimento, mascarados nas respostas e nunca registrados em log.

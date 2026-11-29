@@ -55,6 +55,14 @@ public class UserModel {
     @Column(name = "subscription_date")
     private LocalDateTime subscriptionDate;
 
+    /**
+     * Última troca de senha (V14). Tokens emitidos antes deste instante são
+     * recusados pelo filtro JWT. Nunca exposto nas respostas.
+     */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @Column(name = "password_changed_at")
+    private java.time.Instant passwordChangedAt;
+
     @PrePersist
     private void prePersist() {
         if (active == null) active = true;

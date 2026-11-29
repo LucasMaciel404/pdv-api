@@ -16,6 +16,13 @@ import java.util.UUID;
  * @param canClose        comanda aberta e saldo zero
  * @param legacyUntracked comanda encerrada pelo fluxo anterior à T9, sem
  *                        histórico financeiro: saldo 0 e lista de pagamentos vazia
+ * @param refundedAmount      estornos CONFIRMED: valor efetivamente devolvido (V13).
+ *                            {@code paidAmount} continua sendo o valor recebido
+ * @param pendingRefundAmount estornos PENDING: solicitados e ainda NÃO devolvidos
+ *                            (não é pagamento pendente)
+ * @param netPaidAmount       paidAmount − refundedAmount: valor líquido recebido
+ * @param refundableAmount    paidAmount − refundedAmount − pendingRefundAmount:
+ *                            quanto ainda pode ser estornado
  */
 public record OrderFinancialSummaryResponse(
         UUID orderId,
@@ -31,6 +38,10 @@ public record OrderFinancialSummaryResponse(
         BigDecimal availableToPay,
         boolean canClose,
         boolean legacyUntracked,
-        List<OrderPaymentResponse> payments
+        List<OrderPaymentResponse> payments,
+        BigDecimal refundedAmount,
+        BigDecimal pendingRefundAmount,
+        BigDecimal netPaidAmount,
+        BigDecimal refundableAmount
 ) {
 }

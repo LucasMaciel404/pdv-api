@@ -1,7 +1,9 @@
 # Pagamentos de comanda e InfiniteTap — contrato da API
 
-Contrato implementado no Backend do CardOrder (branch `feat/establishment-infinitepay-config`).
+Contrato implementado no Backend do CardOrder: `ceb5073` mais as alterações locais ainda não commitadas (cancelamento V12, estornos V13). Exige as migrations até a V14.
 O Swagger (`/swagger-ui/index.html`) traz as mesmas rotas com resumo e códigos de erro.
+
+Este documento detalha o módulo financeiro. O manual geral de integração, com todas as rotas, tipos TypeScript, tabela de erros e checklist, é o [mobile-api.md](mobile-api.md); os dois descrevem os mesmos contratos.
 
 Princípios:
 
@@ -68,12 +70,16 @@ PUT /establishments/5a54.../infinitepay-config
 }
 ```
 
+- `subtotal`: soma de `preço congelado do item × quantidade`.
+- `serviceFeePercentage`: o percentual gravado na comanda na abertura (snapshot da configuração do estabelecimento, ver [mobile-api.md §5.7](mobile-api.md#57-taxa-de-serviço--establishmentsestablishmentidservice-fee)). Comanda aberta antes do snapshot e ainda sem percentual gravado: a configuração atual (ausente = 0), até ser congelada no primeiro pagamento, no fechamento ou na próxima alteração da taxa.
+- `serviceFeeAmount`: 0 com a taxa dispensada; senão `subtotal × percentual / 100`, 2 casas, `HALF_UP`. `total = subtotal + serviceFeeAmount`.
+- Comanda fechada: subtotal, percentual, taxa e total são os valores gravados no fechamento.
 - `paidAmount`: soma dos `CONFIRMED`.
 - `pendingAmount`: soma dos `PENDING` e `DEVICE_REPORTED`. Esse valor fica reservado e impede cobrança duplicada.
-- `balanceDue = total − paidAmount`; `availableToPay = total − paidAmount − pendingAmount` (limite de um novo pagamento).
+- `balanceDue = total − paidAmount` (0 quando `legacyUntracked` ou com a comanda `CANCELED`); `availableToPay = total − paidAmount − pendingAmount` com a comanda aberta e 0 com ela fechada (limite de um novo pagamento).
 - `canClose`: comanda aberta, sem reservas e com saldo zero. `POST /order/close/{id}` responde 409 `BALANCE_DUE` caso contrário.
 - `legacyUntracked: true`: comanda fechada antes do módulo de pagamentos; `balanceDue` 0 e lista vazia.
-- O percentual da taxa fica congelado no primeiro pagamento.
+- Estornos (V13): `refundedAmount` (estornos `CONFIRMED`, devolvidos), `pendingRefundAmount` (estornos `PENDING`, ainda não devolvidos), `netPaidAmount = paidAmount − refundedAmount` e `refundableAmount = paidAmount − refundedAmount − pendingRefundAmount`. `paidAmount` continua sendo o recebido; cada item de `payments[]` traz os mesmos três campos do pagamento. Estorno pendente não é `pendingAmount`.
 - O WAITER recebe os mesmos totais, mas `payments` traz só os pagamentos em dinheiro.
 
 ### Formatos
@@ -126,6 +132,24 @@ POST /order/close/{orderId}
 - Erros: 409 `BALANCE_DUE` (saldo ou reserva); 409 `CONFLICT` se a comanda já não estiver aberta; 404 comanda de outro estabelecimento ou inexistente.
 - Fechar não registra pagamento: o Mobile registra os pagamentos antes e consulta `canClose`.
 
+## Cancelamento da comanda (WAITER e OWNER)
+
+```http
+POST /order/cancel/{orderId}
+{ "reason": "Cliente desistiu" }
+```
+
+Restrições financeiras (detalhes do contrato em [mobile-api.md §6.6](mobile-api.md#66-cancelamento-de-comanda--post-ordercancelorderid-owner-e-waiter-ctx)):
+
+- Pagamento `CONFIRMED` (dinheiro ou Tap conciliado) → 409 `ORDER_HAS_CONFIRMED_PAYMENTS`. O cancelamento não estorna nada; venda paga fica para o estorno.
+- Tentativa `PENDING` ou `DEVICE_REPORTED` → 409 `ORDER_HAS_PENDING_PAYMENTS`. Resolva a tentativa antes: conciliar, recusar ou cancelar.
+- `REJECTED` e `CANCELED` são terminais e não impedem o cancelamento.
+- Nenhum pagamento ou tentativa é apagado ou alterado. A InfinitePay não é chamada.
+- A comanda é travada com o mesmo lock das rotas de pagamento: confirmação e cancelamento simultâneos nunca deixam uma comanda paga e cancelada.
+- Depois do cancelamento, toda rota de pagamento e a dispensa da taxa respondem 409 `ORDER_NOT_OPEN`.
+- Um retorno tardio do app InfinitePay de uma tentativa cancelada continua virando incidente `LATE`, mesmo com a comanda cancelada.
+- O resumo financeiro (`GET /order/{orderId}/payments`) continua disponível: valores gravados no cancelamento, `balanceDue` 0, `availableToPay` 0 e `canClose` false.
+
 ## Dinheiro
 
 ```http
@@ -134,6 +158,7 @@ POST /order/{orderId}/payments/cash
 ```
 
 - `amount` ausente = todo o saldo disponível. O troco é `receivedAmount − amount`.
+- O pagamento nasce `CONFIRMED` (dinheiro não passa por conciliação). Não exige assinatura operacional.
 - 201 novo; 200 repetição do mesmo `clientRequestId` (mesma visão do papel).
 - Erros: 400 `CASH_RECEIVED_INSUFFICIENT`, `VALIDATION_ERROR`; 409 `PAYMENT_EXCEEDS_BALANCE`, `NOTHING_TO_PAY`, `ORDER_NOT_OPEN`, `IDEMPOTENCY_KEY_REUSED`.
 
@@ -234,6 +259,23 @@ Erros: 409 `PAYMENT_NOT_PENDING`, `ORDER_NOT_OPEN`; 404 pagamento ou comanda de 
 ### Rota antiga
 
 `POST /order/{orderId}/payments/infinitepay-tap` foi **removida**: responde sempre 410 `TAP_LEGACY_ROUTE_REMOVED`, sem ler o corpo nem registrar nada. Ela criava `DEVICE_REPORTED` sem início prévio, contornando o fluxo. Não tinha consumidores (o Mobile não a usa). Pagamentos antigos que ela gravou em `DEVICE_REPORTED` continuam conciliáveis.
+
+## Estornos (OWNER)
+
+Contrato completo em [mobile-api.md §7.9](mobile-api.md#79-estornos-owner-ctx). Resumo financeiro:
+
+**Limitação da InfinitePay.** A integração do Tap é apenas o deep link de cobrança (`infinitepaydash://infinitetap-app`), sem chave de API. Não há operação de estorno documentada para ela, e o Backend não tem cliente nem credencial da InfinitePay. Por isso o CardOrder **não executa nem verifica** estornos de Tap: o lojista estorna no app ou no suporte da InfinitePay e o OWNER confirma no CardOrder. Nenhuma chamada à InfinitePay é feita.
+
+**Fluxo (dinheiro e Tap):** solicitar (`PENDING`, reserva o valor) → devolver fora do sistema → confirmar (`CONFIRMED`, o único estado que conta como devolvido). Alternativas: `fail` (não realizado, motivo obrigatório) ou `cancel` (desistência). As duas liberam a reserva.
+
+- Só pagamentos `CONFIRMED` de comandas `CLOSED`. A comanda continua `CLOSED`.
+- Vários estornos parciais: `CONFIRMED + PENDING` nunca passa do `amount` do pagamento. Uma solicitação pendente por pagamento de cada vez.
+- O pagamento original nunca é alterado: `amount`, `receivedAmount`, `changeAmount`, NSU e status ficam como foram registrados. Dinheiro recebido e dinheiro devolvido ficam separados (`paidAmount` × `refundedAmount`).
+- Registro: valor, meio original, motivo, quem solicitou e quando, quem confirmou ou encerrou e quando, e a `providerReference` informada pelo OWNER (não verificada).
+- Idempotência: `clientRequestId` na solicitação. Confirmar, falhar ou cancelar de novo no mesmo estado devolve o estado atual.
+- Concorrência: o mesmo lock da comanda das rotas de pagamento. O banco garante valor positivo, uma pendência por pagamento e `clientRequestId` único por estabelecimento.
+- Respostas: `requiresExternalConfirmation: true`, `settlementMode` (`MANUAL_CASH` ou `MANUAL_INFINITEPAY`) e `moneyReturned` (`true` só em `CONFIRMED`).
+- Dashboard: `revenue` continua bruto. `refundedAmount` soma os estornos `CONFIRMED` das comandas fechadas no período, e `netRevenue = revenue − refundedAmount`. `pendingRefundAmount` é só informativo, e `FAILED`/`CANCELED` não contam.
 
 ## Auditoria
 

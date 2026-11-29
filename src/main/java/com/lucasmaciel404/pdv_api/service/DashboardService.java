@@ -9,6 +9,8 @@ import com.lucasmaciel404.pdv_api.model.OrderItemsModel;
 import com.lucasmaciel404.pdv_api.model.UserEstablishment;
 import com.lucasmaciel404.pdv_api.model.UserModel;
 import com.lucasmaciel404.pdv_api.repository.OrderItemsRepository;
+import com.lucasmaciel404.pdv_api.repository.OrderPaymentRefundRepository;
+import com.lucasmaciel404.pdv_api.service.payment.RefundSums;
 import com.lucasmaciel404.pdv_api.repository.OrderRepository;
 import com.lucasmaciel404.pdv_api.repository.UserEstablishmentRepository;
 import com.lucasmaciel404.pdv_api.repository.UserRepository;
@@ -36,17 +38,20 @@ public class DashboardService {
     private final OrderItemsRepository orderItemsRepository;
     private final UserRepository userRepository;
     private final UserEstablishmentRepository userEstablishmentRepository;
+    private final OrderPaymentRefundRepository refundRepository;
 
     public DashboardService(
             OrderRepository orderRepository,
             OrderItemsRepository orderItemsRepository,
             UserRepository userRepository,
-            UserEstablishmentRepository userEstablishmentRepository
+            UserEstablishmentRepository userEstablishmentRepository,
+            OrderPaymentRefundRepository refundRepository
     ) {
         this.orderRepository = orderRepository;
         this.orderItemsRepository = orderItemsRepository;
         this.userRepository = userRepository;
         this.userEstablishmentRepository = userEstablishmentRepository;
+        this.refundRepository = refundRepository;
     }
 
     @Transactional
@@ -96,16 +101,31 @@ public class DashboardService {
                             .add(item));
         }
 
+        // Estornos dessas comandas (V13), numa consulta. Só CONFIRMED reduz o
+        // líquido; PENDING é informativo; FAILED e CANCELED não contam.
+        Map<UUID, RefundSums> refundsByOrder = orders.isEmpty()
+                ? Map.of()
+                : RefundSums.byGroup(refundRepository.sumForClosedOrders(establishmentId, start, end));
+
         BigDecimal totalRevenue = BigDecimal.ZERO;
+        BigDecimal totalRefunded = BigDecimal.ZERO;
+        BigDecimal totalPendingRefund = BigDecimal.ZERO;
         Map<LocalDate, BigDecimal> revenueByDay = new HashMap<>();
+        Map<LocalDate, BigDecimal> refundedByDay = new HashMap<>();
         Map<UUID, ProductAccumulator> products = new HashMap<>();
 
         for (OrderModel order : orders) {
             List<OrderItemsModel> items = itemsByOrder.getOrDefault(order.getId(), List.of());
 
             BigDecimal orderTotal = OrderTotals.of(order, items).total();
+            LocalDate day = order.getClosedAt().toLocalDate();
             totalRevenue = totalRevenue.add(orderTotal);
-            revenueByDay.merge(order.getClosedAt().toLocalDate(), orderTotal, BigDecimal::add);
+            revenueByDay.merge(day, orderTotal, BigDecimal::add);
+
+            RefundSums refunds = refundsByOrder.getOrDefault(order.getId(), RefundSums.NONE);
+            totalRefunded = totalRefunded.add(refunds.refunded());
+            totalPendingRefund = totalPendingRefund.add(refunds.pending());
+            refundedByDay.merge(day, refunds.refunded(), BigDecimal::add);
 
             // Ranking de produtos: valor dos itens pelo preço congelado (sem a taxa).
             for (OrderItemsModel item : items) {
@@ -135,13 +155,13 @@ public class DashboardService {
              !date.isAfter(today);
              date = date.plusDays(1)) {
 
+            BigDecimal dayRevenue = revenueByDay.getOrDefault(date, BigDecimal.ZERO);
+            BigDecimal dayRefunded = refundedByDay.getOrDefault(date, BigDecimal.ZERO);
             salesByDay.add(
                     new DashboardResponse.SaleByDay(
                             date.toString(),
-                            revenueByDay.getOrDefault(
-                                    date,
-                                    BigDecimal.ZERO
-                            )
+                            dayRevenue,
+                            OrderTotals.money(dayRevenue.subtract(dayRefunded))
                     )
             );
         }
@@ -176,7 +196,10 @@ public class DashboardService {
                 orders.size(),
                 averageTicket,
                 salesByDay,
-                topProducts
+                topProducts,
+                OrderTotals.money(totalRefunded),
+                OrderTotals.money(totalPendingRefund),
+                OrderTotals.money(totalRevenue.subtract(totalRefunded))
         );
     }
 
