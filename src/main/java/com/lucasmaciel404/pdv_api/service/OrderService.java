@@ -27,6 +27,8 @@ import com.lucasmaciel404.pdv_api.security.AccessService;
 import com.lucasmaciel404.pdv_api.security.EstablishmentContextResolver;
 import com.lucasmaciel404.pdv_api.service.payment.OrderPaymentService;
 import com.lucasmaciel404.pdv_api.service.payment.OrderTotals;
+import com.lucasmaciel404.pdv_api.service.kitchen.KitchenTicketService;
+import java.util.ArrayList;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -57,6 +59,7 @@ public class OrderService {
     private final EstablishmentContextResolver contextResolver;
     private final AccessService accessService;
     private final OrderPaymentService paymentService;
+    private final KitchenTicketService kitchenTickets;
 
     public static final String CODE_CARD_INACTIVE = "CARD_INACTIVE";
     public static final String CODE_TABLE_INACTIVE = "TABLE_INACTIVE";
@@ -348,6 +351,9 @@ public class OrderService {
 
         final OrderModel currentOrder = order;
 
+        // Itens deste envio, como foram enviados: viram o ticket da cozinha.
+        List<KitchenTicketService.SentItem> sentItems = new ArrayList<>();
+
         List<OrderItemsModel> orderItems = pedidos.stream()
                 .map(pedido -> {
                     if (pedido == null) {
@@ -370,6 +376,12 @@ public class OrderService {
 
                     ProductModel product =
                             requireActiveProduct(pedido.productId(), establishmentId);
+
+                    sentItems.add(new KitchenTicketService.SentItem(
+                            product,
+                            pedido.quantity(),
+                            KitchenTicketService.normalizeNotes(pedido.notes())
+                    ));
 
                     Optional<OrderItemsModel> existingItem =
                             orderItemsRepository.findByOrderIdAndProductId(
@@ -400,6 +412,16 @@ public class OrderService {
         orderItemsRepository.saveAll(orderItems);
 
         recalculateSubtotal(order);
+
+        // Ticket da cozinha deste envio, na mesma transação (sem cozinha: nada).
+        // Quem enviou é sempre o usuário autenticado.
+        kitchenTickets.registerSend(
+                order,
+                table,
+                card,
+                accessService.requireAuthenticatedUser(email),
+                sentItems
+        );
 
         return order;
     }
@@ -503,7 +525,12 @@ public class OrderService {
         order.setCancelReason(normalizeReason(reason));
         order.setStatus(OrderStatusEnum.CANCELED);
 
-        return toCancellation(orderRepository.save(order));
+        OrderModel saved = orderRepository.save(order);
+
+        // Tickets ainda em produção aparecem como cancelados na cozinha.
+        kitchenTickets.cancelForOrder(saved);
+
+        return toCancellation(saved);
     }
 
     private static String normalizeReason(String reason) {

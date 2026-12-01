@@ -45,7 +45,7 @@ Resumo de cada rota nova. O contrato completo (exemplos, tipos TypeScript e regr
 | Método e rota | Corpo | Sucesso |
 |---|---|---|
 | `GET /establishments/{establishmentId}/members` | — | 200 `EstablishmentMember[]` (`userId`, `name`, `email`, `role`, `userActive`), OWNERs primeiro, sem paginação |
-| `PATCH /establishments/{establishmentId}/members/{userId}/role` | `{ "role": "OWNER" \| "WAITER" }` | 200 `EstablishmentMember`; mesmo papel = sem alteração |
+| `PATCH /establishments/{establishmentId}/members/{userId}/role` | `{ "role": "OWNER" \| "WAITER" \| "KITCHEN" }` | 200 `EstablishmentMember`; mesmo papel = sem alteração |
 | `DELETE /establishments/{establishmentId}/members/{userId}` | — | 204; apaga o vínculo e as solicitações de entrada do usuário neste estabelecimento, nunca a conta |
 
 | Item | Valor |
@@ -120,3 +120,20 @@ Resumo de cada rota nova. O contrato completo (exemplos, tipos TypeScript e regr
 | Tokens | A troca de senha (e a redefinição por e-mail) grava `users.password_changed_at` (V14). Todo JWT com `iat` anterior passa a responder 401 `TOKEN_INVALID`, inclusive o da requisição: o usuário entra de novo |
 | Erros | 400 `VALIDATION_ERROR`, `BAD_REQUEST`, `PROFILE_FIELD_NOT_EDITABLE`, `EMAIL_CHANGE_NOT_SUPPORTED`, `CURRENT_PASSWORD_INCORRECT`, `NEW_PASSWORD_SAME_AS_CURRENT`; 401 `TOKEN_*`; 403 `USER_INACTIVE`; 429 `RATE_LIMITED` |
 | Detalhes | [mobile-api.md §5.8](mobile-api.md#58-perfil-e-senha--patch-me-e-post-mepassword-autenticado) |
+
+### Cozinha, notificações e tempo real (V15)
+
+| Método e rota | Permissão | Sucesso |
+|---|---|---|
+| `POST /establishments/{establishmentId}/kitchen` | OWNER, assinatura operacional | 201 `Kitchen`; 409 `KITCHEN_ALREADY_EXISTS` |
+| `GET /establishments/{establishmentId}/kitchen` | OWNER, WAITER, KITCHEN | 200 `Kitchen`; 404 `KITCHEN_NOT_FOUND` |
+| `GET /establishments/{establishmentId}/kitchen/tickets` | OWNER, KITCHEN | 200 página de `KitchenTicket` (`status`, `page`, `size`, `direction`) |
+| `GET /establishments/{establishmentId}/kitchen/tickets/{ticketId}` | OWNER, KITCHEN | 200 `KitchenTicket`; 404 `KITCHEN_TICKET_NOT_FOUND` |
+| `PATCH /establishments/{establishmentId}/kitchen/tickets/{ticketId}/status` | OWNER, KITCHEN | 200 `KitchenTicket`; 400 `INVALID_TICKET_STATUS`; 409 `INVALID_TICKET_TRANSITION`, `KITCHEN_TICKET_CANCELED` |
+| `GET /notifications` | próprio usuário (ctx) | 200 página de `AppNotification` + `unreadCount` |
+| `GET /notifications/unread-count` | próprio usuário (ctx) | 200 `{ unreadCount }` |
+| `POST /notifications/{notificationId}/read` | próprio usuário (ctx) | 200 `AppNotification`; 404 `NOTIFICATION_NOT_FOUND` |
+| `POST /notifications/read-all` | próprio usuário (ctx) | 200 `{ unreadCount: 0 }` |
+| `WS /ws` (STOMP) | JWT no frame CONNECT | `/topic/establishments/{id}/kitchen` (OWNER, KITCHEN), `/user/queue/notifications` (próprio) |
+
+Mudanças em rotas existentes: `POST /order/items` aceita `items[].notes` (opcional, até 255) e gera o ticket da cozinha; `POST /order/cancel/{orderId}` cancela os tickets ainda em produção; `PATCH .../members/{userId}/role` aceita `KITCHEN`; o papel `KITCHEN` recebe 403 nas rotas do PDV. Detalhes: [kitchen-realtime.md](kitchen-realtime.md) e [mobile-api.md §19](mobile-api.md#19-cozinha-notificações-e-tempo-real).

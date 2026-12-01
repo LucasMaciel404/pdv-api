@@ -108,7 +108,7 @@ class OrderCancellationControllerTest {
                 mock(com.lucasmaciel404.pdv_api.repository.OrderPaymentRefundRepository.class));
         OrderService orderService = new OrderService(orderRepository, mock(TableRepository.class),
                 mock(CardRepository.class), itemsRepository, mock(ProductRepository.class), resolver,
-                accessService, payments);
+                accessService, payments, mock(com.lucasmaciel404.pdv_api.service.kitchen.KitchenTicketService.class));
 
         mockMvc = MockMvcBuilders.standaloneSetup(new OrderController(orderService))
                 .setControllerAdvice(new GlobalExceptionHandler())

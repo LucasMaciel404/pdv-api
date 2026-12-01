@@ -23,7 +23,8 @@ import java.util.UUID;
  * Gestão dos membros (vínculos) de um estabelecimento. Somente OWNER.
  *
  * <ul>
- *   <li>Papéis atribuíveis: OWNER e WAITER. O estabelecimento pode ter mais de
+ *   <li>Papéis atribuíveis: OWNER, WAITER e KITCHEN (somente a operação da
+ *       cozinha). O estabelecimento pode ter mais de
  *       um OWNER, mas sempre precisa manter ao menos um OWNER com a conta
  *       ativa: rebaixar ou remover o último responde 409 {@code LAST_OWNER}.</li>
  *   <li>Remover apaga só o vínculo (e as solicitações de entrada do usuário
@@ -45,7 +46,8 @@ public class EstablishmentMemberService {
     public static final String CODE_INVALID_ROLE = "INVALID_ROLE";
 
     /** Papéis que um vínculo pode receber por esta gestão. */
-    public static final Set<UserRoleEnum> ASSIGNABLE_ROLES = Set.of(UserRoleEnum.OWNER, UserRoleEnum.WAITER);
+    public static final Set<UserRoleEnum> ASSIGNABLE_ROLES =
+            Set.of(UserRoleEnum.OWNER, UserRoleEnum.WAITER, UserRoleEnum.KITCHEN);
 
     private static final Comparator<UserEstablishment> MEMBER_ORDER = Comparator
             .comparingInt((UserEstablishment link) -> rank(link.getRole()))
@@ -57,7 +59,7 @@ public class EstablishmentMemberService {
     private final UserEstablishmentRepository linkRepository;
     private final EstablishmentJoinRequestRepository joinRequestRepository;
 
-    /** Membros do estabelecimento: OWNERs primeiro, depois WAITERs, por nome. */
+    /** Membros do estabelecimento: OWNERs, WAITERs e KITCHENs, por nome. */
     @Transactional(readOnly = true)
     public List<EstablishmentMemberResponse> list(UUID establishmentId, String email) {
         accessService.requireOwner(email, establishmentId);
@@ -78,7 +80,7 @@ public class EstablishmentMemberService {
     ) {
         if (role == null || !ASSIGNABLE_ROLES.contains(role)) {
             throw new ApiException(HttpStatus.BAD_REQUEST, CODE_INVALID_ROLE,
-                    "Papel inválido. Use OWNER ou WAITER.");
+                    "Papel inválido. Use OWNER, WAITER ou KITCHEN.");
         }
 
         UserEstablishment target = lockAndFindMember(establishmentId, userId, email);
@@ -155,7 +157,8 @@ public class EstablishmentMemberService {
         return switch (role) {
             case OWNER -> 0;
             case WAITER -> 1;
-            case USER -> 2;
+            case KITCHEN -> 2;
+            case USER -> 3;
         };
     }
 

@@ -79,7 +79,7 @@ public class TableService {
     ) {
         UserModel user = getAuthenticatedUser(email);
 
-        return userEstablishmentRepository
+        UserEstablishment membership = userEstablishmentRepository
                 .findByUser_IdAndEstablishment_Id(
                         user.getId(),
                         establishmentId
@@ -88,6 +88,16 @@ public class TableService {
                         HttpStatus.FORBIDDEN,
                         "Você não possui acesso a este estabelecimento"
                 ));
+
+        // Mesas são do PDV (OWNER e WAITER). KITCHEN só opera a cozinha.
+        if (membership.getRole() != UserRoleEnum.OWNER && membership.getRole() != UserRoleEnum.WAITER) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Você não tem permissão para consultar mesas"
+            );
+        }
+
+        return membership;
     }
 
     private void requireOwner(String email, UUID establishmentId) {

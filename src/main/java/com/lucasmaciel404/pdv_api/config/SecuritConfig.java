@@ -30,6 +30,9 @@ public class SecuritConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/auth/**").permitAll()
                         .requestMatchers("/stripe/webhook").permitAll()
+                        // Handshake do WebSocket: a autenticação é feita no frame
+                        // CONNECT do STOMP (StompAuthChannelInterceptor), com JWT.
+                        .requestMatchers("/ws").permitAll()
                         .requestMatchers(
                                 "/auth/**",
                                 "/swagger-ui/**",

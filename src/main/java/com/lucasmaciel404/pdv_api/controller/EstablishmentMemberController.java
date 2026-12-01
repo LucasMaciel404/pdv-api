@@ -45,7 +45,7 @@ public class EstablishmentMemberController {
     }
 
     @Operation(summary = "Altera o papel de um membro",
-            description = "Somente OWNER. role: OWNER ou WAITER (mesmo papel = 200 sem alteração). "
+            description = "Somente OWNER. role: OWNER, WAITER ou KITCHEN (mesmo papel = 200 sem alteração). "
                     + "400 INVALID_ROLE (USER), VALIDATION_ERROR (role ausente), BAD_REQUEST (valor desconhecido); "
                     + "403 PERMISSION_DENIED; 404 MEMBER_NOT_FOUND; 409 LAST_OWNER (rebaixaria o último OWNER ativo).")
     @PatchMapping("/{userId}/role")

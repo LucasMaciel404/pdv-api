@@ -4,6 +4,7 @@ Manual de integração entre o Backend do CardOrder (`pdv-api`) e o app Mobile (
 
 - **Base auditada:** `main` = `homolog` = `ceb5073` (inclui a V11, código do cartão único por estabelecimento). 15 controllers e 59 rotas REST (57 ativas e 2 removidas, que respondem 410), mais o Swagger.
 - **Adicionado depois da base auditada:** `GET /order/history`, histórico de pedidos ([seção 6.5](#65-histórico-de-pedidos--get-orderhistory-owner-e-waiter-ctx)), a gestão de funcionários em `/establishments/{establishmentId}/members` ([seção 5.6](#56-funcionários--establishmentsestablishmentidmembers-owner)), a configuração da taxa de serviço em `/establishments/{establishmentId}/service-fee` ([seção 5.7](#57-taxa-de-serviço--establishmentsestablishmentidservice-fee)), o cancelamento de comanda em `POST /order/cancel/{orderId}` ([seção 6.6](#66-cancelamento-de-comanda--post-ordercancelorderid-owner-e-waiter-ctx), migration V12) os estornos de pagamento ([seção 7.9](#79-estornos-owner-ctx), migration V13) e o perfil e a troca de senha em `PATCH /me` e `POST /me/password` ([seção 5.8](#58-perfil-e-senha--patch-me-e-post-mepassword-autenticado), migration V14). Com eles, 20 controllers e 74 rotas (72 ativas).
+- **Módulo de cozinha (V15):** cozinha do estabelecimento, papel `KITCHEN`, tickets de produção gerados por `POST /order/items`, notificações `/notifications` e tempo real STOMP em `/ws` ([seção 19](#19-cozinha-notificações-e-tempo-real); contrato completo em [kitchen-realtime.md](kitchen-realtime.md)).
 - **Detalhes do módulo financeiro:** [payments-api.md](payments-api.md) (dinheiro, InfiniteTap, conciliação, auditoria). Este manual traz o resumo e as regras que o Mobile precisa; o `payments-api.md` aprofunda os mesmos contratos, sem contradizê-los.
 - **Swagger da instância em execução:** `GET /swagger-ui/index.html` (público).
 - **PRECISA VALIDAR** marca o que não foi possível confirmar só pelo código ou pelos testes.
@@ -29,6 +30,7 @@ Manual de integração entre o Backend do CardOrder (`pdv-api`) e o app Mobile (
 16. [Funcionalidades ausentes e limitações](#16-funcionalidades-ausentes-e-limitações)
 17. [Divergências conhecidas e PRECISA VALIDAR](#17-divergências-conhecidas-e-precisa-validar)
 18. [Checklist oficial de integração](#18-checklist-oficial-de-integração)
+19. [Cozinha, notificações e tempo real](#19-cozinha-notificações-e-tempo-real)
 
 ---
 
@@ -98,7 +100,7 @@ Legenda:
 | Vínculo | POST | `/establishments/{establishmentId}` | Sim | OWNER | — | — | Confirma vínculo WAITER já aceito (legado, opcional) |
 | Vínculo | GET | `/establishments/establishment/{establishmentId}/user/{userId}/waiter` | Sim | Próprio ou OWNER | — | — | `true` se o usuário é WAITER ali |
 | Funcionários | GET | `/establishments/{establishmentId}/members` | Sim | OWNER | — | — | Membros do estabelecimento |
-| Funcionários | PATCH | `/establishments/{establishmentId}/members/{userId}/role` | Sim | OWNER | — | — | Altera o papel (OWNER ou WAITER) |
+| Funcionários | PATCH | `/establishments/{establishmentId}/members/{userId}/role` | Sim | OWNER | — | — | Altera o papel (OWNER, WAITER ou KITCHEN) |
 | Funcionários | DELETE | `/establishments/{establishmentId}/members/{userId}` | Sim | OWNER | — | — | Remove o vínculo (a conta continua) |
 | Solicitação | POST | `/establishment-join-requests` | Sim | Autenticado | — | — | Pede entrada como funcionário |
 | Solicitação | GET | `/establishment-join-requests/me` | Sim | Próprio | — | — | Solicitações do próprio usuário |
@@ -153,6 +155,16 @@ Legenda:
 | InfiniteTap | GET | `/order/{orderId}/payments/{paymentId}` | Sim | OWNER | Sim | — | Detalhe do pagamento (conciliação) |
 | InfiniteTap | POST | `/order/{orderId}/payments/infinitepay-tap` | Sim | — | — | — | **Removida**: sempre 410 `TAP_LEGACY_ROUTE_REMOVED` |
 | Dashboard | GET | `/dashboard/establishment/{establishmentId}` | Sim | OWNER (estabelecimento ativo) | — | — | Indicadores de vendas |
+| Cozinha | POST | `/establishments/{establishmentId}/kitchen` | Sim | OWNER | — | Sim | Cria a cozinha (uma por estabelecimento) |
+| Cozinha | GET | `/establishments/{establishmentId}/kitchen` | Sim | OWNER, WAITER, KITCHEN | — | — | Cozinha do estabelecimento (404 `KITCHEN_NOT_FOUND`) |
+| Cozinha | GET | `/establishments/{establishmentId}/kitchen/tickets` | Sim | OWNER, KITCHEN | — | — | Fila de produção, por `ticketNumber` |
+| Cozinha | GET | `/establishments/{establishmentId}/kitchen/tickets/{ticketId}` | Sim | OWNER, KITCHEN | — | — | Detalhe do ticket |
+| Cozinha | PATCH | `/establishments/{establishmentId}/kitchen/tickets/{ticketId}/status` | Sim | OWNER, KITCHEN | — | — | `IN_PREPARATION` ou `READY` (READY notifica quem enviou) |
+| Notificações | GET | `/notifications` | Sim | Próprio (OWNER, WAITER, KITCHEN) | Sim | — | Notificações do usuário, paginadas |
+| Notificações | GET | `/notifications/unread-count` | Sim | Próprio | Sim | — | Quantidade de não lidas |
+| Notificações | POST | `/notifications/{notificationId}/read` | Sim | Próprio | Sim | — | Marca como lida (idempotente) |
+| Notificações | POST | `/notifications/read-all` | Sim | Próprio | Sim | — | Marca todas como lidas |
+| Tempo real | WS | `/ws` (STOMP) | JWT no CONNECT | conforme o destino | — | — | Fila da cozinha e notificações ([seção 19](#19-cozinha-notificações-e-tempo-real)) |
 | Docs | GET | `/swagger-ui/index.html`, `/v3/api-docs` | Não | Público | — | — | Documentação OpenAPI |
 
 ### 2.1 Separação por público
@@ -1600,6 +1612,12 @@ Formato na [seção 1.1](#11-corpo-de-erro-todas-as-rotas). Ações sugeridas: *
 | Estornos (solicitar, confirmar, encerrar, listar) | sim | não (403); vê só os totais no resumo | não |
 | InfiniteTap (todas as etapas e detalhe) | sim | não (403) | não |
 | Dashboard | sim | não (403) | não |
+| Criar a cozinha | sim (assinatura operacional) | não (403) | não |
+| Consultar se a cozinha existe | sim | sim | não |
+| Fila da cozinha e estados de preparo | sim | não (403) | não |
+| Notificações próprias (listar, contar, marcar lidas) | sim | sim | não (403 `MEMBERSHIP_REQUIRED`) |
+
+O papel **KITCHEN** (V15) só acessa: `GET /me`, a cozinha (consulta, fila, detalhe e estados), as próprias notificações e o tempo real da fila. Todas as demais rotas de estabelecimento (comandas, produtos, mesas, cartões, histórico, pagamentos, estornos, dashboard, membros, taxa, InfinitePay, assinatura) respondem 403. Detalhes em [kitchen-realtime.md](kitchen-realtime.md#1-papéis).
 
 ---
 
@@ -1724,6 +1742,8 @@ Formato na [seção 1.1](#11-corpo-de-erro-todas-as-rotas). Ações sugeridas: *
 | Confirmação automática do Tap (webhook/consulta InfinitePay) | **Ausente** | a InfinitePay não oferece confirmação server-side para o Tap | — (por design) |
 | Cancelar comanda (`CANCELED`) | **Disponível** (`POST /order/cancel/{orderId}`) | só comanda aberta sem pagamento confirmado nem tentativa em andamento; exige a V12 aplicada | baixo |
 | Restringir a busca de estabelecimentos (convite) | **Ausente** | `GET /establishments` lista todos os ativos a qualquer autenticado | baixo (decisão de produto) |
+| Cozinha (KDS), papel KITCHEN e notificações de pedido pronto | **Disponível** (seção 19) | exige a V15; notificação só dentro do app (sem push remoto); broker em memória (uma instância) | baixo |
+| Impressão térmica dos tickets | **Ausente** (planejada) | o ticket já é um snapshot independente da tela | — |
 
 ### 16.2 Precisa validar
 
@@ -1827,3 +1847,38 @@ Formato na [seção 1.1](#11-corpo-de-erro-todas-as-rotas). Ações sugeridas: *
 | InfiniteTap | `/order/{orderId}/payments/{paymentId}` | GET | OWNER | `OrderPayment` | Disponível | NÃO AVALIADO |
 | InfiniteTap | `/order/{orderId}/payments/infinitepay-tap` | POST | — | `ApiError` (410) | Removida | NÃO AVALIADO |
 | Dashboard | `/dashboard/establishment/{establishmentId}` | GET | OWNER | `DashboardResponse` | Disponível | NÃO AVALIADO |
+
+---
+
+## 19. Cozinha, notificações e tempo real
+
+Resumo para o Mobile. O contrato completo (tipos, erros, reconexão, limitações e impressão futura) está em **[kitchen-realtime.md](kitchen-realtime.md)**.
+
+### 19.1 Fluxo
+
+1. O OWNER cria a cozinha: `POST /establishments/{establishmentId}/kitchen`. Ela é única; a segunda tentativa responde 409 `KITCHEN_ALREADY_EXISTS`.
+2. O OWNER atribui o papel `KITCHEN` em `PATCH /establishments/{establishmentId}/members/{userId}/role`.
+3. O garçom inclui itens normalmente (`POST /order/items`, agora com `items[].notes` opcional). Cada inclusão gera um ticket só com os itens daquele envio. Sem cozinha, nada muda.
+4. A cozinha (OWNER ou KITCHEN) assina `/topic/establishments/{establishmentId}/kitchen`, recebe `TICKET_CREATED` e opera pela API: `PATCH .../kitchen/tickets/{ticketId}/status` com `IN_PREPARATION` ou `READY`.
+5. No READY, o servidor cria a notificação `ORDER_READY` para quem enviou o ticket e a publica em `/user/queue/notifications` depois do commit.
+6. O garçom vê o indicador de não lidas (`GET /notifications/unread-count`), abre a notificação e localiza a comanda por `cardCode` (`GET /order/by-card/{cardCode}`). Depois marca a notificação como lida em `POST /notifications/{id}/read`.
+
+### 19.2 Conexão
+
+- `ws(s)://<host>/ws` com STOMP. O JWT vai em `connectHeaders: { Authorization: 'Bearer <token>' }`, nunca na URL.
+- Uma recusa gera um frame `ERROR` com o código no header `message` (`TOKEN_MISSING`, `TOKEN_INVALID`, `TOKEN_EXPIRED`, `USER_INACTIVE`, `PERMISSION_DENIED`, `DESTINATION_NOT_ALLOWED`, `SEND_NOT_ALLOWED`) e o fechamento da conexão.
+- A cada reconexão, o cliente refaz as inscrições e busca o estado pela API. Os eventos trazem o objeto completo e são mesclados por `id`.
+
+### 19.3 Rotas
+
+| Método | Rota | Permissão | Ctx |
+|---|---|---|---|
+| POST | `/establishments/{establishmentId}/kitchen` | OWNER (assinatura operacional) | — |
+| GET | `/establishments/{establishmentId}/kitchen` | OWNER, WAITER, KITCHEN | — |
+| GET | `/establishments/{establishmentId}/kitchen/tickets` | OWNER, KITCHEN | — |
+| GET | `/establishments/{establishmentId}/kitchen/tickets/{ticketId}` | OWNER, KITCHEN | — |
+| PATCH | `/establishments/{establishmentId}/kitchen/tickets/{ticketId}/status` | OWNER, KITCHEN | — |
+| GET | `/notifications` | próprio usuário | Sim |
+| GET | `/notifications/unread-count` | próprio usuário | Sim |
+| POST | `/notifications/{notificationId}/read` | próprio usuário | Sim |
+| POST | `/notifications/read-all` | próprio usuário | Sim |

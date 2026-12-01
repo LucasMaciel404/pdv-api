@@ -257,7 +257,10 @@ O JWT carrega apenas o e-mail. O papel é resolvido no servidor, pelo vínculo d
 | `/auth` | cadastro, login, recuperação de senha |
 | `/me` | usuário logado, vínculos e estado da assinatura de cada estabelecimento; troca do nome (`PATCH /me`) e da senha (`POST /me/password`) |
 | `/establishments` | estabelecimentos e vínculos |
-| `/establishments/{id}/members` | funcionários: listar, alterar papel (OWNER/WAITER), remover vínculo |
+| `/establishments/{id}/members` | funcionários: listar, alterar papel (OWNER/WAITER/KITCHEN), remover vínculo |
+| `/establishments/{id}/kitchen` | cozinha do estabelecimento, fila de produção e estados de preparo |
+| `/notifications` | notificações do usuário (ex.: pedido pronto) |
+| `/ws` | tempo real (STOMP sobre WebSocket, JWT no CONNECT): fila da cozinha e notificações |
 | `/establishments/{id}/service-fee` | taxa de serviço do estabelecimento (vale para comandas novas) |
 | `/establishment-join-requests` | pedidos de entrada como garçom |
 | `/establishments/{id}/subscription` | sincronização da assinatura com a Stripe |
