@@ -149,7 +149,8 @@ Notificação de outro usuário ou de outro estabelecimento: 404 `NOTIFICATION_N
 | Protocolo | STOMP 1.2 (`@stomp/stompjs` no Mobile) |
 | Autenticação | header `Authorization: Bearer <jwt>` **no frame CONNECT** (`connectHeaders`). Nunca na URL, query string ou subprotocolo |
 | Validação | a mesma do HTTP: assinatura, expiração, usuário ativo e revogação pela troca de senha |
-| Heartbeat | 10 s nos dois sentidos |
+| Heartbeat | `heart-beat:10000,10000`. O broker confere a cada 10 s: com a conexão ociosa, o `\n` do servidor chega em até ~20 s (medido no teste de formato no fio). O cliente considera a conexão morta após 35 s sem nada |
+| Formato | cada frame chega numa mensagem de texto, terminado em NUL; o heartbeat é `\n`. O Mobile lê até o NUL (sem depender de `content-length` nem de `TextDecoder`) |
 | Cliente → servidor | nenhum SEND é aceito: as ações usam a API REST |
 
 ### Destinos

@@ -106,14 +106,20 @@ class KitchenRealtimeIntegrationTest {
 
     private final HttpClient http = HttpClient.newHttpClient();
     private final List<StompSession> sessions = new ArrayList<>();
+    private final List<org.springframework.web.socket.WebSocketSession> rawSessions = new ArrayList<>();
 
     @AfterEach
-    void disconnect() {
+    void disconnect() throws Exception {
         sessions.forEach(s -> {
             if (s.isConnected()) {
                 s.disconnect();
             }
         });
+        for (org.springframework.web.socket.WebSocketSession raw : rawSessions) {
+            if (raw.isOpen()) {
+                raw.close();
+            }
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -384,6 +390,119 @@ class KitchenRealtimeIntegrationTest {
         HttpResponse<String> second = post(s.owner, "/establishments/" + s.id() + "/kitchen", "{}");
         assertThat(second.statusCode()).isEqualTo(409);
         assertThat(body(second).get("code").asString()).isEqualTo("KITCHEN_ALREADY_EXISTS");
+    }
+
+    // ---------------------------------------------------------------------
+    // Formato no fio usado pelo cliente do Mobile (stompFrames.ts)
+    // ---------------------------------------------------------------------
+
+    /*
+     * O Mobile não usa biblioteca STOMP: ele envia frames de texto montados à
+     * mão e lê cada mensagem de texto até o NUL (sem TextDecoder, ausente em
+     * parte dos motores do React Native). Estes testes falam STOMP cru, com os
+     * frames exatamente como src/features/realtime/stompFrames.ts os codifica,
+     * e conferem o que o parser do Mobile espera receber.
+     */
+
+    @Test
+    void mobileRawFramesConnectSubscribeAndReceiveTextFramesWithUtf8Json() throws Exception {
+        Shop s = shop();
+        createKitchen(s);
+        RawClient cook = rawConnect();
+
+        cook.send("CONNECT\naccept-version:1.2\nheart-beat:10000,10000\nAuthorization:Bearer "
+                + jwtUtil.generateToken(s.cook) + "\n\n\u0000");
+        String connected = cook.nextFrame();
+        assertThat(connected).startsWith("CONNECTED\n").contains("\nheart-beat:10000,10000").endsWith("\u0000");
+
+        cook.send("SUBSCRIBE\nid:sub-0\ndestination:" + RealtimeDestinations.kitchenTopic(s.id()) + "\nack:auto\n\n\u0000");
+        awaitSubscriptions(1);
+
+        post(s.waiter1, "/order/items", """
+                {"cardCode":"%s","tableId":"%s","items":[{"productId":"%s","quantity":2,"notes":"sem cebola, bem passado"}]}
+                """.formatted(s.card.getCardCode(), s.table.getId(), s.burger.getId()));
+
+        String message = cook.nextFrame();
+        // Um frame completo por mensagem de texto, terminado em NUL.
+        assertThat(message).startsWith("MESSAGE\n").endsWith("\u0000");
+        assertThat(message.indexOf('\u0000')).isEqualTo(message.length() - 1);
+        assertThat(message).contains("\nsubscription:sub-0\n");
+        String json = message.substring(message.indexOf("\n\n") + 2, message.length() - 1);
+        JsonNode event = json.isEmpty() ? null : this.json.readTree(json);
+        assertThat(event).isNotNull();
+        assertThat(event.get("event").asString()).isEqualTo("TICKET_CREATED");
+        assertThat(event.get("ticket").get("items").get(0).get("productName").asString()).isEqualTo("Hambúrguer");
+        assertThat(event.get("ticket").get("items").get(0).get("notes").asString()).isEqualTo("sem cebola, bem passado");
+    }
+
+    @Test
+    void mobileRawFramesReceiveServerHeartbeatsAsNewlines() throws Exception {
+        Shop s = shop();
+        RawClient waiter = rawConnect();
+        waiter.send("CONNECT\naccept-version:1.2\nheart-beat:10000,10000\nAuthorization:Bearer "
+                + jwtUtil.generateToken(s.waiter1) + "\n\n\u0000");
+        assertThat(waiter.nextFrame()).startsWith("CONNECTED\n");
+
+        // Heartbeat do servidor (broker simples: checagem a cada 10 s, envio em até ~20 s
+        // sem outras mensagens). O watchdog do Mobile tolera 3 intervalos (30 s).
+        String heartbeat = waiter.messages.poll(25, TimeUnit.SECONDS);
+        assertThat(heartbeat).isNotNull();
+        assertThat(heartbeat.replace("\r", "")).matches("\n+");
+    }
+
+    @Test
+    void mobileRawFramesGetTheRefusalCodeInTheErrorMessageHeader() throws Exception {
+        RawClient anonymous = rawConnect();
+        anonymous.send("CONNECT\naccept-version:1.2\nheart-beat:10000,10000\n\n\u0000");
+
+        String error = anonymous.nextFrame();
+        assertThat(error).startsWith("ERROR\n").contains("\nmessage:TOKEN_MISSING\n").endsWith("\u0000");
+        assertThat(anonymous.closed.await(WAIT.toSeconds(), TimeUnit.SECONDS)).as("servidor encerra a sessão").isTrue();
+    }
+
+    /** Cliente WebSocket de texto, sem STOMP: o mesmo que o Mobile faz. */
+    private final class RawClient {
+        final BlockingQueue<String> messages = new LinkedBlockingQueue<>();
+        final java.util.concurrent.CountDownLatch closed = new java.util.concurrent.CountDownLatch(1);
+        org.springframework.web.socket.WebSocketSession session;
+
+        void send(String frame) throws Exception {
+            session.sendMessage(new org.springframework.web.socket.TextMessage(frame));
+        }
+
+        /** Próxima mensagem que não é heartbeat. */
+        String nextFrame() throws InterruptedException {
+            long deadline = System.nanoTime() + WAIT.toNanos();
+            while (System.nanoTime() < deadline) {
+                String message = messages.poll(200, TimeUnit.MILLISECONDS);
+                if (message != null && !message.isBlank()) {
+                    return message;
+                }
+            }
+            throw new AssertionError("Nenhum frame recebido");
+        }
+    }
+
+    private RawClient rawConnect() throws Exception {
+        RawClient client = new RawClient();
+        client.session = new StandardWebSocketClient().execute(
+                new org.springframework.web.socket.handler.TextWebSocketHandler() {
+                    @Override
+                    protected void handleTextMessage(org.springframework.web.socket.WebSocketSession session,
+                                                     org.springframework.web.socket.TextMessage message) {
+                        client.messages.add(message.getPayload());
+                    }
+
+                    @Override
+                    public void afterConnectionClosed(org.springframework.web.socket.WebSocketSession session,
+                                                      org.springframework.web.socket.CloseStatus status) {
+                        client.closed.countDown();
+                    }
+                },
+                url()
+        ).get(WAIT.toSeconds(), TimeUnit.SECONDS);
+        rawSessions.add(client.session);
+        return client;
     }
 
     // ---------------------------------------------------------------------
